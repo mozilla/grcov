@@ -23,6 +23,13 @@ use rustc_hash::FxHashMap;
 
 use crate::defs::*;
 
+mod clover;
+mod cobertura;
+mod xml;
+pub use clover::parse_clover_xml_report;
+pub use cobertura::parse_cobertura_xml_report;
+pub(crate) use xml::xml_report_format;
+
 #[derive(Debug)]
 pub enum ParserError {
     Io(io::Error),
