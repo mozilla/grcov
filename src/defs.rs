@@ -28,6 +28,8 @@ pub enum ItemFormat {
     Profdata,
     Info,
     JacocoXml,
+    CoberturaXml,
+    CloverXml,
     Gocov,
 }
 

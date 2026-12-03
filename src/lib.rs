@@ -336,7 +336,11 @@ pub fn consumer(
                     continue;
                 }
             }
-            ItemFormat::Info | ItemFormat::JacocoXml | ItemFormat::Gocov => {
+            ItemFormat::Info
+            | ItemFormat::JacocoXml
+            | ItemFormat::CoberturaXml
+            | ItemFormat::CloverXml
+            | ItemFormat::Gocov => {
                 if let ItemType::Content(content) = work_item.item {
                     if work_item.format == ItemFormat::Info {
                         try_parse!(
@@ -351,6 +355,18 @@ pub fn consumer(
                     } else if work_item.format == ItemFormat::JacocoXml {
                         let buffer = BufReader::new(Cursor::new(content));
                         try_parse!(parse_jacoco_xml_report(buffer), work_item.name)
+                    } else if work_item.format == ItemFormat::CoberturaXml {
+                        let buffer = BufReader::new(Cursor::new(content));
+                        try_parse!(
+                            parse_cobertura_xml_report(buffer, source_dir, branch_enabled),
+                            work_item.name
+                        )
+                    } else if work_item.format == ItemFormat::CloverXml {
+                        let buffer = BufReader::new(Cursor::new(content));
+                        try_parse!(
+                            parse_clover_xml_report(buffer, branch_enabled),
+                            work_item.name
+                        )
                     } else {
                         let mut buffer = BufReader::new(Cursor::new(content));
                         try_parse!(parse_gocov(&mut buffer), work_item.name)

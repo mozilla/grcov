@@ -8,6 +8,7 @@ use walkdir::WalkDir;
 use zip::ZipArchive;
 
 use crate::defs::*;
+use crate::xml_report_format;
 
 #[derive(Debug)]
 pub enum ArchiveType {
@@ -105,7 +106,7 @@ impl Archive {
                     }
                 }
                 "xml" => {
-                    if Archive::check_file(file, &Archive::is_jacoco) {
+                    if Archive::check_file(file, &Archive::is_coverage_xml) {
                         let filename = clean_path(path);
                         self.insert_vec(filename, xmls);
                     }
@@ -135,15 +136,8 @@ impl Archive {
             && (&bytes[5..] == b"204" || &bytes[5..] == b"804" || &bytes[5..] == b"11B")
     }
 
-    fn is_jacoco(reader: &mut dyn Read) -> bool {
-        let mut bytes: [u8; 256] = [0; 256];
-        if reader.read_exact(&mut bytes).is_ok() {
-            return match String::from_utf8(bytes.to_vec()) {
-                Ok(s) => s.contains("-//JACOCO//DTD"),
-                Err(_) => false,
-            };
-        }
-        false
+    fn is_coverage_xml(reader: &mut dyn Read) -> bool {
+        xml_report_format(reader).is_some()
     }
 
     fn is_go_cov(reader: &mut dyn Read) -> bool {
@@ -479,14 +473,17 @@ fn llvm_format_producer(
 fn file_content_producer(
     files: &FxHashMap<String, Vec<&Archive>>,
     sender: &JobSender,
-    item_format: ItemFormat,
+    item_format: impl Fn(&[u8]) -> Option<ItemFormat>,
 ) {
     for (name, archives) in files {
         for archive in archives {
             if let Some(buffer) = archive.read(name) {
+                let Some(format) = item_format(&buffer) else {
+                    continue;
+                };
                 sender
                     .send(Some(WorkItem {
-                        format: item_format,
+                        format,
                         item: ItemType::Content(buffer),
                         name: archive.get_name().to_string(),
                     }))
@@ -611,9 +608,11 @@ pub fn producer(
         panic!("Invalid input files: found .gcda files without .gcno files (the .gcno files should be produced during compilation, were they removed?)");
     }
 
-    file_content_producer(&infos.into_inner(), sender, ItemFormat::Info);
-    file_content_producer(&xmls.into_inner(), sender, ItemFormat::JacocoXml);
-    file_content_producer(&gocovs.into_inner(), sender, ItemFormat::Gocov);
+    file_content_producer(&infos.into_inner(), sender, |_| Some(ItemFormat::Info));
+    file_content_producer(&xmls.into_inner(), sender, |content| {
+        xml_report_format(content)
+    });
+    file_content_producer(&gocovs.into_inner(), sender, |_| Some(ItemFormat::Gocov));
     llvm_format_producer(
         tmp_dir,
         &profdatas.into_inner(),
@@ -1707,31 +1706,90 @@ mod tests {
     }
 
     #[test]
+    fn test_xml_inputs_from_files_directory_and_zip() {
+        use std::io::Write;
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let directory = tempfile::tempdir().unwrap();
+        let working = tempfile::tempdir().unwrap();
+        let reports = [
+            (
+                "cobertura.xml",
+                r#"<coverage line-rate="1"><packages><package name="p"><classes><class name="Calc" filename="src/calc.py"><methods/><lines><line number="2" hits="1" branch="true" condition-coverage="50% (1/2)"/></lines></class></classes></package></packages></coverage>"#,
+            ),
+            (
+                "clover.xml",
+                r#"<coverage generated="1"><project><file name="src/calc.php"><line num="3" type="cond" truecount="0" falsecount="1"/></file></project></coverage>"#,
+            ),
+        ];
+        let zip_path = working.path().join("reports.zip");
+        let mut zip = ZipWriter::new(File::create(&zip_path).unwrap());
+        for (name, xml) in &reports {
+            let xml = format!("<!--{}-->{xml}", "header ".repeat(50));
+            fs::write(directory.path().join(name), &xml).unwrap();
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        fs::write(directory.path().join("junit.xml"), "<testsuites/>").unwrap();
+
+        for paths in [
+            reports
+                .iter()
+                .map(|(name, _)| directory.path().join(name).to_str().unwrap().to_owned())
+                .collect(),
+            vec![directory.path().to_str().unwrap().to_owned()],
+            vec![zip_path.to_str().unwrap().to_owned()],
+        ] {
+            let (sender, receiver) = unbounded();
+            producer(working.path(), &paths, &sender, false, false);
+            sender.send(None).unwrap();
+            let results = SyncCovResultMap::default();
+            crate::consumer(
+                working.path(),
+                None,
+                &results,
+                receiver,
+                true,
+                true,
+                false,
+                None,
+                false,
+                Some(1),
+            );
+            let results = results.lock().unwrap();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results["src/calc.py"].branches[&2], vec![true, false]);
+            assert_eq!(results["src/calc.php"].branches[&3], vec![false, true]);
+        }
+    }
+
+    #[test]
     fn test_jacoco_files() {
         let mut file = File::open("./test/jacoco/basic-report.xml").ok();
         assert!(
-            Archive::check_file(file.as_mut(), &Archive::is_jacoco),
+            Archive::check_file(file.as_mut(), &Archive::is_coverage_xml),
             "A Jacoco XML file expected"
         );
         let mut file =
             File::open("./test/jacoco/full-junit4-report-multiple-top-level-classes.xml").ok();
         assert!(
-            Archive::check_file(file.as_mut(), &Archive::is_jacoco),
+            Archive::check_file(file.as_mut(), &Archive::is_coverage_xml),
             "A Jacoco XML file expected"
         );
         let mut file = File::open("./test/jacoco/inner-classes.xml").ok();
         assert!(
-            Archive::check_file(file.as_mut(), &Archive::is_jacoco),
+            Archive::check_file(file.as_mut(), &Archive::is_coverage_xml),
             "A Jacoco XML file expected"
         );
         let mut file = File::open("./test/jacoco/multiple-top-level-classes.xml").ok();
         assert!(
-            Archive::check_file(file.as_mut(), &Archive::is_jacoco),
+            Archive::check_file(file.as_mut(), &Archive::is_coverage_xml),
             "A Jacoco XML file expected"
         );
         let mut file = File::open("./test/jacoco/not_jacoco_file.xml").ok();
         assert!(
-            !Archive::check_file(file.as_mut(), &Archive::is_jacoco),
+            !Archive::check_file(file.as_mut(), &Archive::is_coverage_xml),
             "Not a Jacoco XML file expected"
         );
     }
