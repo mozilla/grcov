@@ -245,6 +245,10 @@ fn percent(kwargs: Kwargs, _: &State<'_>) -> tera::TeraResult<f64> {
 
 fn get_base(rel_path: &Path) -> String {
     let count = rel_path.components().count() - 1 /* -1 for the file itself */;
+    if count == 0 {
+        // An empty base would turn `{base}/bulma.min.css` into an absolute `/bulma.min.css`.
+        return "./".to_string();
+    }
     "../".repeat(count)
 }
 
@@ -653,7 +657,8 @@ pub fn gen_bundled_resources(conf: &Config, output: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::get_percentage_of_covered_lines;
+    use super::{get_base, get_percentage_of_covered_lines};
+    use std::path::Path;
 
     #[test]
     fn test_get_percentage_of_covered_lines() {
@@ -662,5 +667,13 @@ mod tests {
         assert_eq!(get_percentage_of_covered_lines(200, 500), 40.0);
         assert_eq!(get_percentage_of_covered_lines(0, 0), 100.0);
         assert_eq!(get_percentage_of_covered_lines(5, 0), 100.0);
+    }
+
+    #[test]
+    fn test_get_base() {
+        // A file at the top level must still link relatively, not to the filesystem root.
+        assert_eq!(get_base(Path::new("build.rs")), "./");
+        assert_eq!(get_base(Path::new("src/lib.rs")), "../");
+        assert_eq!(get_base(Path::new("a/b/c.rs")), "../../");
     }
 }
