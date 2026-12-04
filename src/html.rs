@@ -245,6 +245,10 @@ fn percent(kwargs: Kwargs, _: &State<'_>) -> tera::TeraResult<f64> {
 
 fn get_base(rel_path: &Path) -> String {
     let count = rel_path.components().count() - 1 /* -1 for the file itself */;
+    if count == 0 {
+        // An empty base would turn `{base}/bulma.min.css` into an absolute `/bulma.min.css`.
+        return "./".to_string();
+    }
     "../".repeat(count)
 }
 
@@ -349,7 +353,7 @@ pub fn gen_dir_index(
     let index = Path::new(dir_name).join("index.html");
     let layers = index.components().count() - 1;
     let prefix = "../".repeat(layers) + "index.html";
-    let output_file = output.join(index);
+    let output_file = output.join(&index);
     create_parent(&output_file);
     let mut output = match File::create(&output_file) {
         Err(_) => {
@@ -359,7 +363,7 @@ pub fn gen_dir_index(
         Ok(f) => f,
     };
 
-    let mut ctx = make_context(conf, &"../".repeat(layers));
+    let mut ctx = make_context(conf, &get_base(&index));
     ctx.insert("current", dir_name);
     let parent_link = match &dir_stats.abs_prefix {
         Some(p) => p.join(PathBuf::from("index.html")),
@@ -653,7 +657,10 @@ pub fn gen_bundled_resources(conf: &Config, output: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::get_percentage_of_covered_lines;
+    use super::{gen_index, get_base, get_config, get_percentage_of_covered_lines, HtmlResources};
+    use crate::defs::{HtmlDirStats, HtmlFileStats, HtmlGlobalStats, HtmlStats};
+    use std::collections::BTreeMap;
+    use std::path::Path;
 
     #[test]
     fn test_get_percentage_of_covered_lines() {
@@ -662,5 +669,42 @@ mod tests {
         assert_eq!(get_percentage_of_covered_lines(200, 500), 40.0);
         assert_eq!(get_percentage_of_covered_lines(0, 0), 100.0);
         assert_eq!(get_percentage_of_covered_lines(5, 0), 100.0);
+    }
+
+    #[test]
+    fn test_get_base() {
+        // A file at the top level must still link relatively, not to the filesystem root.
+        assert_eq!(get_base(Path::new("build.rs")), "./");
+        assert_eq!(get_base(Path::new("src/lib.rs")), "../");
+        assert_eq!(get_base(Path::new("a/b/c.rs")), "../../");
+    }
+
+    #[test]
+    fn test_root_index_uses_relative_stylesheet_link() {
+        // A top-level file is grouped under the "" directory, whose index overwrites the root one.
+        let mut files = BTreeMap::new();
+        files.insert(
+            "build.rs".to_string(),
+            HtmlFileStats {
+                stats: HtmlStats::default(),
+                abs_prefix: None,
+            },
+        );
+        let mut global = HtmlGlobalStats::default();
+        global.dirs.insert(
+            String::new(),
+            HtmlDirStats {
+                files,
+                stats: HtmlStats::default(),
+                abs_prefix: None,
+            },
+        );
+
+        let (tera, conf) = get_config(None, false, 2, true, HtmlResources::Bundled);
+        let output = tempfile::tempdir().unwrap();
+        gen_index(&tera, &global, &conf, output.path());
+
+        let index = std::fs::read_to_string(output.path().join("index.html")).unwrap();
+        assert!(index.contains("\"./bulma.min.css\""), "{}", index);
     }
 }
