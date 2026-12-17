@@ -172,15 +172,16 @@ macro_rules! read_u {
         let start = $buf.pos;
         $buf.pos += size;
         if $buf.pos <= $buf.buffer.len() {
-            let val: $ty = unsafe {
-                // data are aligned so it's safe to do that
-                #[allow(clippy::transmute_ptr_to_ptr)]
-                *std::mem::transmute::<*const u8, *const $ty>($buf.buffer[start..].as_ptr())
-            };
+            // The buffer is a plain `Vec<u8>` and `pos` can be moved by any
+            // number of bytes (e.g. with `skip`), so the data are not
+            // guaranteed to be aligned: decode the bytes instead of
+            // dereferencing a casted pointer.
+            let mut bytes = [0u8; std::mem::size_of::<$ty>()];
+            bytes.copy_from_slice(&$buf.buffer[start..$buf.pos]);
             Ok(if $buf.is_little_endian() {
-                val.to_le()
+                <$ty>::from_le_bytes(bytes)
             } else {
-                val.to_be()
+                <$ty>::from_be_bytes(bytes)
             })
         } else {
             Err(GcovReaderError::Str(format!(
@@ -242,8 +243,11 @@ impl<E: Endian> GcovReader<E> for GcovReaderBuf<E> {
         self.pos += len;
         if self.pos <= self.buffer.len() {
             let bytes = &self.buffer[start..self.pos];
-            let i = len - bytes.iter().rev().position(|&x| x != 0).unwrap();
-            Ok(unsafe { std::str::from_utf8_unchecked(&bytes[..i]).to_string() })
+            // Strings are padded with NUL bytes up to a multiple of 4.
+            let end = bytes.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+            // The bytes come from the input file, so they may not be valid
+            // UTF-8.
+            Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
         } else {
             Err(GcovReaderError::Str(format!(
                 "Not enough data in buffer: cannot read string in {}",
@@ -1520,5 +1524,75 @@ mod tests {
         )];
 
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_read_u32_unaligned() {
+        // `skip` can move `pos` by any number of bytes, so the reads must not
+        // assume any alignment: try every offset to be sure that at least one
+        // of them is misaligned.
+        for offset in 0..4 {
+            let mut buf = vec![0u8; 4 + offset];
+            buf.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+            buf.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+            buf.extend_from_slice(&0x0000_0001u32.to_le_bytes());
+            buf.push(0);
+            let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+            if offset != 0 {
+                reader.skip(offset).unwrap();
+            }
+            assert_eq!(reader.read_u32().unwrap(), 0x1234_5678);
+            assert_eq!(reader.read_counter().unwrap(), 0x0000_0001_dead_beef);
+
+            let mut buf = vec![0u8; 4 + offset];
+            buf.extend_from_slice(&0x1234_5678u32.to_be_bytes());
+            buf.extend_from_slice(&0xdead_beefu32.to_be_bytes());
+            buf.extend_from_slice(&0x0000_0001u32.to_be_bytes());
+            buf.push(0);
+            let mut reader = GcovReaderBuf::<BigEndian>::new("test", buf);
+            if offset != 0 {
+                reader.skip(offset).unwrap();
+            }
+            assert_eq!(reader.read_u32().unwrap(), 0x1234_5678);
+            assert_eq!(reader.read_counter().unwrap(), 0x0000_0001_dead_beef);
+        }
+    }
+
+    #[test]
+    fn test_read_u32_not_enough_data() {
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", vec![0u8; 6]);
+        assert!(reader.read_u32().is_err());
+    }
+
+    #[test]
+    fn test_read_string() {
+        let mut buf = vec![0u8; 4];
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(b"main.c\0\0");
+        buf.push(0);
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+        assert_eq!(reader.read_string().unwrap(), "main.c");
+    }
+
+    #[test]
+    fn test_read_string_all_zeros() {
+        // A non-empty string made only of padding must not panic.
+        let mut buf = vec![0u8; 4];
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&[0, 0, 0, 0]);
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+        assert_eq!(reader.read_string().unwrap(), "");
+    }
+
+    #[test]
+    fn test_read_string_invalid_utf8() {
+        // 0xF4 0x90 0x80 0x80 would decode to a code point above U+10FFFF.
+        let mut buf = vec![0u8; 4];
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&[0xf4, 0x90, 0x80, 0x80]);
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+        let s = reader.read_string().unwrap();
+        assert!(s.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
+        assert!(!s.is_empty());
     }
 }
