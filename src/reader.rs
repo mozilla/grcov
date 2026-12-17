@@ -172,15 +172,16 @@ macro_rules! read_u {
         let start = $buf.pos;
         $buf.pos += size;
         if $buf.pos <= $buf.buffer.len() {
-            let val: $ty = unsafe {
-                // data are aligned so it's safe to do that
-                #[allow(clippy::transmute_ptr_to_ptr)]
-                *std::mem::transmute::<*const u8, *const $ty>($buf.buffer[start..].as_ptr())
-            };
+            // The buffer is a plain `Vec<u8>` and `pos` can be moved by any
+            // number of bytes (e.g. with `skip`), so the data are not
+            // guaranteed to be aligned: decode the bytes instead of
+            // dereferencing a casted pointer.
+            let mut bytes = [0u8; std::mem::size_of::<$ty>()];
+            bytes.copy_from_slice(&$buf.buffer[start..$buf.pos]);
             Ok(if $buf.is_little_endian() {
-                val.to_le()
+                <$ty>::from_le_bytes(bytes)
             } else {
-                val.to_be()
+                <$ty>::from_be_bytes(bytes)
             })
         } else {
             Err(GcovReaderError::Str(format!(
@@ -1520,5 +1521,43 @@ mod tests {
         )];
 
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_read_u32_unaligned() {
+        // `skip` can move `pos` by any number of bytes, so the reads must not
+        // assume any alignment: try every offset to be sure that at least one
+        // of them is misaligned.
+        for offset in 0..4 {
+            let mut buf = vec![0u8; 4 + offset];
+            buf.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+            buf.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+            buf.extend_from_slice(&0x0000_0001u32.to_le_bytes());
+            buf.push(0);
+            let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+            if offset != 0 {
+                reader.skip(offset).unwrap();
+            }
+            assert_eq!(reader.read_u32().unwrap(), 0x1234_5678);
+            assert_eq!(reader.read_counter().unwrap(), 0x0000_0001_dead_beef);
+
+            let mut buf = vec![0u8; 4 + offset];
+            buf.extend_from_slice(&0x1234_5678u32.to_be_bytes());
+            buf.extend_from_slice(&0xdead_beefu32.to_be_bytes());
+            buf.extend_from_slice(&0x0000_0001u32.to_be_bytes());
+            buf.push(0);
+            let mut reader = GcovReaderBuf::<BigEndian>::new("test", buf);
+            if offset != 0 {
+                reader.skip(offset).unwrap();
+            }
+            assert_eq!(reader.read_u32().unwrap(), 0x1234_5678);
+            assert_eq!(reader.read_counter().unwrap(), 0x0000_0001_dead_beef);
+        }
+    }
+
+    #[test]
+    fn test_read_u32_not_enough_data() {
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", vec![0u8; 6]);
+        assert!(reader.read_u32().is_err());
     }
 }
