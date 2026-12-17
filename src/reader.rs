@@ -243,8 +243,11 @@ impl<E: Endian> GcovReader<E> for GcovReaderBuf<E> {
         self.pos += len;
         if self.pos <= self.buffer.len() {
             let bytes = &self.buffer[start..self.pos];
-            let i = len - bytes.iter().rev().position(|&x| x != 0).unwrap();
-            Ok(unsafe { std::str::from_utf8_unchecked(&bytes[..i]).to_string() })
+            // Strings are padded with NUL bytes up to a multiple of 4.
+            let end = bytes.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+            // The bytes come from the input file, so they may not be valid
+            // UTF-8.
+            Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
         } else {
             Err(GcovReaderError::Str(format!(
                 "Not enough data in buffer: cannot read string in {}",
@@ -1559,5 +1562,37 @@ mod tests {
     fn test_read_u32_not_enough_data() {
         let mut reader = GcovReaderBuf::<LittleEndian>::new("test", vec![0u8; 6]);
         assert!(reader.read_u32().is_err());
+    }
+
+    #[test]
+    fn test_read_string() {
+        let mut buf = vec![0u8; 4];
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(b"main.c\0\0");
+        buf.push(0);
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+        assert_eq!(reader.read_string().unwrap(), "main.c");
+    }
+
+    #[test]
+    fn test_read_string_all_zeros() {
+        // A non-empty string made only of padding must not panic.
+        let mut buf = vec![0u8; 4];
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&[0, 0, 0, 0]);
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+        assert_eq!(reader.read_string().unwrap(), "");
+    }
+
+    #[test]
+    fn test_read_string_invalid_utf8() {
+        // 0xF4 0x90 0x80 0x80 would decode to a code point above U+10FFFF.
+        let mut buf = vec![0u8; 4];
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&[0xf4, 0x90, 0x80, 0x80]);
+        let mut reader = GcovReaderBuf::<LittleEndian>::new("test", buf);
+        let s = reader.read_string().unwrap();
+        assert!(s.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
+        assert!(!s.is_empty());
     }
 }
