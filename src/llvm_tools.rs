@@ -148,7 +148,28 @@ fn add_num_threads_arg(args: &mut Vec<OsString>, num_threads: Option<usize>) {
 // The sysroot and rustlib functions are coming from https://github.com/rust-embedded/cargo-binutils/blob/a417523fa990c258509696507d1ce05f85dedbc4/src/rustc.rs.
 fn sysroot() -> Result<String, Box<dyn Error>> {
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let output = Command::new(rustc).arg("--print").arg("sysroot").output()?;
+    sysroot_from(&rustc)
+}
+
+/// Asks `rustc` for its sysroot, which holds the llvm-tools component.
+///
+/// The errors name `rustc` and the ways around it, since a bare I/O error
+/// such as "No such file or directory" doesn't say what was missing.
+fn sysroot_from(rustc: &OsStr) -> Result<String, Box<dyn Error>> {
+    let hint = "Install Rust, set RUSTC, or pass --llvm-path to point to the LLVM tools.";
+    let output = Command::new(rustc)
+        .arg("--print")
+        .arg("sysroot")
+        .output()
+        .map_err(|e| format!("Failed to run {rustc:?} to find the LLVM tools: {e}. {hint}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{rustc:?} --print sysroot failed ({}): {}{hint}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
     // Note: We must trim() to remove the `\n` from the end of stdout
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
@@ -209,6 +230,25 @@ mod tests {
     use walkdir::WalkDir;
 
     const FIXTURES_BASE: &str = "tests/rust/";
+
+    #[test]
+    fn test_sysroot_from_missing_rustc_names_it() {
+        let err = sysroot_from(OsStr::new("grcov-test-no-such-rustc"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("grcov-test-no-such-rustc"), "{}", err);
+        assert!(err.contains("--llvm-path"), "{}", err);
+    }
+
+    #[test]
+    fn test_sysroot_from_failing_rustc_reports_status() {
+        // `false` exists everywhere grcov's tests run on unix and exits 1.
+        #[cfg(unix)]
+        {
+            let err = sysroot_from(OsStr::new("false")).unwrap_err().to_string();
+            assert!(err.contains("\"false\" --print sysroot failed"), "{}", err);
+        }
+    }
 
     fn get_binary_path(name: &str) -> String {
         #[cfg(unix)]
