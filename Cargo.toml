@@ -61,7 +61,7 @@ tabled = "0.22"
 tempfile = "3.27"
 tera = "2.4"
 uuid = { version = "1.23", features = ["v4"] }
-walkdir = "2.5"
+walkdir = "3.0"
 zip = { version = "9.4", default-features = false }
 
 [dev-dependencies]
