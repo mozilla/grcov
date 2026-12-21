@@ -1,5 +1,6 @@
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use log::error;
+use rayon::iter::Either;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -348,6 +349,8 @@ pub fn rewrite_paths(
             .collect::<FxHashMap<_, _>>()
     });
 
+    // Distinguish an explicit build root from the default source root.
+    let build_root = prefix_dir.filter(|prefix| Some(*prefix) != source_dir);
     let results = result_map
         .into_par_iter()
         .filter_map(move |(path, mut result)| {
@@ -356,7 +359,7 @@ pub fn rewrite_paths(
             // Get path from the mapping.
             let rel_path = apply_mapping(&path_mapping, &path);
 
-            // Remove prefix from the path.
+            let from_build = build_root.is_some_and(|prefix| rel_path.starts_with(prefix));
             let rel_path = remove_prefix(prefix_dir, rel_path);
 
             // Try mapping a partial path to a full path.
@@ -418,16 +421,52 @@ pub fn rewrite_paths(
                 }
             }
 
-            match filter_option {
-                Some(true) if !is_covered(&result) => return None,
-                Some(false) if is_covered(&result) => return None,
-                _ => (),
-            }
-
-            Some((abs_path, rel_path, result))
+            Some((from_build, ((abs_path, rel_path), result)))
         });
 
-    results.collect()
+    let finish = |((abs, rel), result)| {
+        filter_option
+            .is_none_or(|covered| is_covered(&result) == covered)
+            .then_some((abs, rel, result))
+    };
+    if build_root.is_none() {
+        return results.filter_map(|(_, file)| finish(file)).collect();
+    }
+
+    let (mut local, builds): (Vec<_>, Vec<_>) = results.partition_map(|(from_build, file)| {
+        if from_build {
+            Either::Right(file)
+        } else {
+            Either::Left(file)
+        }
+    });
+
+    // Only group files reached by stripping the build prefix. Use both resolved
+    // paths to distinguish different sources that share a report name.
+    let mut by_path = FxHashMap::default();
+    let mut overflow = false;
+    for (paths, result) in builds {
+        if let Some(existing) = by_path.get_mut(&paths) {
+            overflow |= crate::merge_results(existing, result);
+        } else {
+            by_path.insert(paths, result);
+        }
+    }
+    local.retain_mut(|(paths, result)| {
+        let Some(existing) = by_path.get_mut(paths) else {
+            return true;
+        };
+        overflow |= crate::merge_results(existing, std::mem::take(result));
+        false
+    });
+    if overflow {
+        log::warn!("Execution count overflow detected.");
+    }
+    local
+        .into_iter()
+        .chain(by_path)
+        .filter_map(finish)
+        .collect()
 }
 
 #[cfg(test)]
@@ -524,6 +563,77 @@ mod tests {
             assert_eq!(result, empty_result!());
         }
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_rewrite_paths_merge_after_removing_prefix() {
+        let mut result_map = CovResultMap::default();
+        let mut local = covered_result!();
+        local.lines.insert(43, 0);
+        let mut remote = uncovered_result!();
+        remote.lines.insert(43, 5);
+        let root = canonicalize_path("test/relative_path").unwrap();
+        let file = canonicalize_path(root.join("foo/bar/oof.cpp")).unwrap();
+        result_map.insert(file.to_str().unwrap().into(), local);
+        result_map.insert("worker/foo/bar/oof.cpp".into(), remote);
+        result_map.insert("alias.cpp".into(), covered_result!());
+
+        let results = rewrite_paths(
+            result_map,
+            Some(json!({"alias.cpp": "foo/bar/oof.cpp"})),
+            Some(&root),
+            Some(Path::new("worker")),
+            true,
+            &[""; 0],
+            &[""; 0],
+            None,
+            Default::default(),
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].1, Path::new("foo/bar/oof.cpp"));
+        assert_eq!(results[0].2.lines[&42], 2);
+        assert_eq!(results[0].2.lines[&43], 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_rewrite_paths_normalize_before_matching_prefix() {
+        let mut result_map = CovResultMap::default();
+        result_map.insert("main.cpp".into(), covered_result!());
+        result_map.insert(r"C:\build/main.cpp".into(), uncovered_result!());
+
+        let results = rewrite_paths(
+            result_map,
+            None,
+            None,
+            Some(Path::new(r"C:\build")),
+            false,
+            &[""; 0],
+            &[""; 0],
+            None,
+            Default::default(),
+        );
+        assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn test_rewrite_paths_filter_after_merging() {
+        let mut result_map = CovResultMap::default();
+        result_map.insert("main.cpp".into(), covered_result!());
+        result_map.insert("worker/main.cpp".into(), uncovered_result!());
+
+        let results = rewrite_paths(
+            result_map,
+            None,
+            None,
+            Some(Path::new("worker")),
+            false,
+            &[""; 0],
+            &[""; 0],
+            Some(false),
+            Default::default(),
+        );
+        assert!(results.is_empty());
     }
 
     #[cfg(unix)]
