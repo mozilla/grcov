@@ -90,75 +90,29 @@ fn apply_mapping(mapping: &Option<Value>, path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-// If the join of the source and the relative path is a file, return it.
-// Otherwise, remove common part between the source's end and the relative
-// path's start.
-fn guess_abs_path(prefix_dir: &Path, path: &Path) -> PathBuf {
-    let full_path = prefix_dir.join(path);
-    if full_path.is_file() {
-        return full_path;
-    }
-    for ancestor in path.ancestors() {
-        if prefix_dir.ends_with(ancestor) && !ancestor.as_os_str().is_empty() {
-            return prefix_dir.join(path.strip_prefix(ancestor).unwrap());
-        }
-    }
-    full_path
+// A report name depends only on the recorded path and the configured roots.
+// Never use the existence or the target of a symlink to choose a name.
+struct PathResolver<'a> {
+    root: PathBuf,
+    prefix: Option<&'a Path>,
 }
 
-// Remove prefix from the source file's path.
-fn remove_prefix(prefix_dir: Option<&Path>, path: PathBuf) -> PathBuf {
-    if let Some(prefix_dir) = prefix_dir {
-        if path.starts_with(prefix_dir) {
-            return path.strip_prefix(prefix_dir).unwrap().to_path_buf();
-        }
+impl PathResolver<'_> {
+    fn report_path(&self, path: &Path) -> Option<PathBuf> {
+        let path = self
+            .prefix
+            .and_then(|prefix| path.strip_prefix(prefix).ok())
+            .unwrap_or(path);
+        let path = normalize_path(path, true)?;
+        Some(match path.strip_prefix(&self.root) {
+            Ok(relative) => relative.to_owned(),
+            Err(_) => path,
+        })
     }
 
-    path
-}
-
-fn fixup_rel_path(source_dir: Option<&Path>, abs_path: &Path, rel_path: PathBuf) -> PathBuf {
-    if let Some(ref source_dir) = source_dir {
-        if abs_path.starts_with(source_dir) {
-            return abs_path.strip_prefix(source_dir).unwrap().to_path_buf();
-        } else if !rel_path.is_relative() {
-            return abs_path.to_owned();
-        }
+    fn filesystem_path(&self, report_path: &Path) -> PathBuf {
+        self.root.join(report_path)
     }
-
-    rel_path
-}
-
-// Get the absolute path for the source file's path, resolving symlinks.
-fn get_abs_path(source_dir: Option<&Path>, rel_path: PathBuf) -> Option<(PathBuf, PathBuf)> {
-    let mut abs_path = if !rel_path.is_relative() {
-        rel_path.to_owned()
-    } else if let Some(source_dir) = source_dir {
-        if !cfg!(windows) {
-            guess_abs_path(source_dir, &rel_path)
-        } else {
-            guess_abs_path(
-                source_dir,
-                &PathBuf::from(&rel_path.to_str().unwrap().replace('/', "\\")),
-            )
-        }
-    } else {
-        rel_path.to_owned()
-    };
-
-    // Canonicalize, if possible.
-    if let Ok(p) = canonicalize_path(&abs_path) {
-        abs_path = p;
-    }
-
-    // Fixup the relative path, in case the absolute path was a symlink.
-    let rel_path = fixup_rel_path(source_dir, &abs_path, rel_path);
-
-    // Normalize the path in removing './' or '//' or '..'
-    let rel_path = normalize_path(rel_path, true);
-    let abs_path = normalize_path(abs_path, true);
-
-    abs_path.zip(rel_path)
 }
 
 fn check_extension(path: &Path, e: &str) -> bool {
@@ -245,9 +199,14 @@ pub fn rewrite_paths(
     let to_ignore_globset = to_globset(to_ignore_dirs);
     let to_keep_globset = to_globset(to_keep_dirs);
 
-    if let Some(p) = &source_dir {
-        assert!(p.is_absolute());
-    }
+    let root = source_dir.map(Path::to_owned).unwrap_or_else(|| {
+        std::env::current_dir().expect("Cannot determine the current directory")
+    });
+    assert!(root.is_absolute());
+    let resolver = PathResolver {
+        root,
+        prefix: prefix_dir,
+    };
 
     // Traverse source dir and store covered paths, reversed.
     //
@@ -337,13 +296,9 @@ pub fn rewrite_paths(
         let entries: FxHashMap<PathBuf, Vec<(u32, u32)>> = serde_json::from_str(&json_str).unwrap();
         entries
             .into_iter()
-            .map(|(mut path, ranges)| {
-                if let Some(source_dir) = source_dir {
-                    if let Ok(abs_path) = canonicalize_path(source_dir.join(&path)) {
-                        path = abs_path;
-                    }
-                }
-                (path, ranges)
+            .filter_map(|(path, ranges)| {
+                let path = normalize_path(path, true)?;
+                Some((resolver.filesystem_path(&path), ranges))
             })
             .collect::<FxHashMap<_, _>>()
     });
@@ -354,8 +309,7 @@ pub fn rewrite_paths(
         // Get path from the mapping.
         let rel_path = apply_mapping(&path_mapping, &path);
 
-        // Remove prefix from the path.
-        let rel_path = remove_prefix(prefix_dir, rel_path);
+        let rel_path = resolver.report_path(&rel_path)?;
 
         // Try mapping a partial path to a full path.
         let rel_path = if map_partial_path_needed
@@ -368,16 +322,14 @@ pub fn rewrite_paths(
             rel_path
         };
 
-        // Get absolute path to the source file.
-        let paths = get_abs_path(source_dir, rel_path)?;
-        Some((paths, result))
+        Some((rel_path, result))
     });
     let mut resolved = FxHashMap::default();
     crate::add_results(paths, &mut resolved);
 
     let results = resolved
         .into_par_iter()
-        .filter_map(move |((abs_path, rel_path), mut result)| {
+        .filter_map(move |(rel_path, mut result)| {
             if to_ignore_globset.is_match(&rel_path) {
                 return None;
             }
@@ -386,7 +338,8 @@ pub fn rewrite_paths(
                 return None;
             }
 
-            if ignore_not_existing && !abs_path.exists() {
+            let abs_path = resolver.filesystem_path(&rel_path);
+            if ignore_not_existing && !abs_path.is_file() {
                 return None;
             }
 
@@ -524,7 +477,7 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("main.cpp"));
+            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
             assert_eq!(rel_path, PathBuf::from("main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -553,7 +506,7 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("main.cpp"));
+            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
             assert_eq!(rel_path, PathBuf::from("main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -582,7 +535,7 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("main.cpp"));
+            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
             assert_eq!(rel_path, PathBuf::from("main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -611,7 +564,7 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("main.cpp"));
+            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
             assert_eq!(rel_path, PathBuf::from("main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -640,7 +593,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("workspace/main.cpp"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("workspace/main.cpp")
+            );
             assert_eq!(rel_path.to_str().unwrap(), "workspace/main.cpp");
             assert_eq!(result, empty_result!());
         }
@@ -727,7 +683,7 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("main.cpp"));
+            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
             assert_eq!(rel_path, PathBuf::from("main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -754,7 +710,7 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("main.cpp"));
+            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
             assert_eq!(rel_path, PathBuf::from("main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -785,7 +741,7 @@ mod tests {
             let mut count = 0;
             for (abs_path, rel_path, result) in results {
                 count += 1;
-                assert_eq!(abs_path, PathBuf::from("main.cpp"));
+                assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
                 assert_eq!(rel_path, PathBuf::from("main.cpp"));
                 assert_eq!(result, empty_result!());
             }
@@ -818,7 +774,7 @@ mod tests {
             let mut count = 0;
             for (abs_path, rel_path, result) in results {
                 count += 1;
-                assert_eq!(abs_path, PathBuf::from("main.cpp"));
+                assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
                 assert_eq!(rel_path, PathBuf::from("main.cpp"));
                 assert_eq!(result, empty_result!());
             }
@@ -847,7 +803,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("mydir/prova.h"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("mydir/prova.h")
+            );
             assert_eq!(rel_path, PathBuf::from("mydir/prova.h"));
             assert_eq!(result, empty_result!());
         }
@@ -874,7 +833,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("mydir\\prova.h"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("mydir\\prova.h")
+            );
             assert_eq!(rel_path, PathBuf::from("mydir\\prova.h"));
             assert_eq!(result, empty_result!());
         }
@@ -969,7 +931,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("foo/keep.rs"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("foo/keep.rs")
+            );
             assert_eq!(rel_path, PathBuf::from("foo/keep.rs"));
             assert_eq!(result, empty_result!());
         }
@@ -998,7 +963,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("foo\\keep.rs"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("foo\\keep.rs")
+            );
             assert_eq!(rel_path, PathBuf::from("foo\\keep.rs"));
             assert_eq!(result, empty_result!());
         }
@@ -1347,7 +1315,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("rewritten/main.cpp"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("rewritten/main.cpp")
+            );
             assert_eq!(rel_path, PathBuf::from("rewritten/main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -1373,7 +1344,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("rewritten\\main.cpp"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("rewritten\\main.cpp")
+            );
             assert_eq!(rel_path, PathBuf::from("rewritten\\main.cpp"));
             assert_eq!(result, empty_result!());
         }
@@ -1669,7 +1643,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("covered.cpp"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("covered.cpp")
+            );
             assert_eq!(rel_path, PathBuf::from("covered.cpp"));
             assert_eq!(result, covered_result!());
         }
@@ -1695,7 +1672,10 @@ mod tests {
         let mut count = 0;
         for (abs_path, rel_path, result) in results {
             count += 1;
-            assert_eq!(abs_path, PathBuf::from("uncovered.cpp"));
+            assert_eq!(
+                abs_path,
+                std::env::current_dir().unwrap().join("uncovered.cpp")
+            );
             assert_eq!(rel_path, PathBuf::from("uncovered.cpp"));
             assert_eq!(result, uncovered_result!());
         }

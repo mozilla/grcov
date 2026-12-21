@@ -402,8 +402,6 @@ fn main() {
         .filter(|source_dir| source_dir != Path::new(""))
         .map(|source_dir| canonicalize_path(source_dir).expect("Source directory does not exist."));
 
-    let prefix_dir = opt.prefix_dir.or_else(|| source_root.clone());
-
     let tmp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
     let tmp_path = tmp_dir.path().to_owned();
     assert!(tmp_path.exists());
@@ -505,7 +503,7 @@ fn main() {
         result_map,
         path_mapping,
         source_root.as_deref(),
-        prefix_dir.as_deref(),
+        opt.prefix_dir.as_deref(),
         opt.ignore_not_existing,
         &opt.ignore_dir,
         &opt.keep_dir,

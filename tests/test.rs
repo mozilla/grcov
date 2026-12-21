@@ -130,6 +130,15 @@ fn get_cmd_path() -> &'static str {
 }
 
 fn run_grcov(paths: Vec<&Path>, source_root: &Path, output_format: &str) -> String {
+    run_grcov_with_args(paths, source_root, output_format, &[])
+}
+
+fn run_grcov_with_args(
+    paths: Vec<&Path>,
+    source_root: &Path,
+    output_format: &str,
+    extra: &[&str],
+) -> String {
     let mut args: Vec<&str> = Vec::new();
 
     for path in &paths {
@@ -160,6 +169,7 @@ fn run_grcov(paths: Vec<&Path>, source_root: &Path, output_format: &str) -> Stri
 
     let output = Command::new(get_cmd_path())
         .args(args)
+        .args(extra)
         .output()
         .expect("Failed to run grcov");
     let err = String::from_utf8(output.stderr).unwrap();
@@ -644,15 +654,18 @@ fn test_integration_zip_dir() {
 
         let gcno_zip_path = path.join(gcno_zip_path);
 
+        // GCNO directory guessing adds the archive prefix. The source root
+        // is already inside that directory, so strip it explicitly.
+        let prefix = ["-p", "foo_dir/bar_dir"];
         check_equal_coveralls(
             &read_expected(base_path, name, &compiler_version, "coveralls", None),
-            &run_grcov(vec![&gcno_zip_path, base_path], path, "coveralls"),
+            &run_grcov_with_args(vec![&gcno_zip_path, base_path], path, "coveralls", &prefix),
             false,
         );
 
         check_equal_covdir(
             &read_expected(base_path, name, &compiler_version, "covdir", None),
-            &run_grcov(vec![&gcno_zip_path, base_path], path, "covdir"),
+            &run_grcov_with_args(vec![&gcno_zip_path, base_path], path, "covdir", &prefix),
         );
 
         do_clean(path);
