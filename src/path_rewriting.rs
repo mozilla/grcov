@@ -243,7 +243,6 @@ pub fn rewrite_paths(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     #[test]
     fn normalize_only_drive_letter_case() {
@@ -252,588 +251,326 @@ mod tests {
         assert_eq!(recorded_path(""), "");
     }
 
-    macro_rules! empty_result {
-        () => {{
-            CovResult {
-                lines: BTreeMap::new(),
-                branches: BTreeMap::new(),
-                functions: FxHashMap::default(),
-            }
-        }};
+    fn inputs(paths: &[&str]) -> CovResultMap {
+        paths
+            .iter()
+            .map(|p| (p.to_string(), CovResult::default()))
+            .collect()
     }
 
-    macro_rules! covered_result {
-        () => {{
-            CovResult {
-                lines: [(42, 1)].iter().cloned().collect(),
-                branches: BTreeMap::new(),
-                functions: FxHashMap::default(),
-            }
-        }};
+    #[derive(Default)]
+    struct Case<'a> {
+        root: Option<&'a Path>,
+        prefix: Option<&'a str>,
+        mapping: Option<Value>,
+        existing: bool,
+        ignore: &'a [&'a str],
+        keep: &'a [&'a str],
     }
 
-    macro_rules! uncovered_result {
-        () => {{
-            CovResult {
-                lines: [(42, 0)].iter().cloned().collect(),
-                branches: BTreeMap::new(),
-                functions: FxHashMap::default(),
-            }
-        }};
-    }
-
-    macro_rules! skipping_result {
-        () => {{
-            let mut result = empty_result!();
-            for i in 1..27 {
-                result.lines.insert(i, 1);
-                result.branches.insert(i, vec![true]);
-            }
-            result
-        }};
-    }
-
-    #[test]
-    fn test_rewrite_paths_basic() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("main.cpp".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_remove_prefix() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "/home/worker/src/workspace/main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            Some(Path::new("/home/worker/src/workspace/")),
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_remove_prefix() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:\\Users\\worker\\src\\workspace\\main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            Some(Path::new("C:\\Users\\worker\\src\\workspace\\")),
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_remove_prefix_with_slash() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:/Users/worker/src/workspace/main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            Some(Path::new("C:/Users/worker/src/workspace/")),
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_remove_prefix_with_slash_longer_path() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:/Users/worker/src/workspace/main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            Some(Path::new("C:/Users/worker/src/")),
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("workspace/main.cpp")
-            );
-            assert_eq!(rel_path.to_str().unwrap(), "workspace/main.cpp");
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_ignore_non_existing_files() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("tests/class/main.cpp".to_string(), empty_result!());
-        result_map.insert("tests/class/doesntexist.cpp".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(
-                abs_path.is_absolute(),
-                "{} is not absolute",
-                abs_path.display()
-            );
-            assert!(abs_path.ends_with("tests/class/main.cpp"));
-            assert!(rel_path.ends_with("tests/class/main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_ignore_non_existing_files() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("tests\\class\\main.cpp".to_string(), empty_result!());
-        result_map.insert("tests\\class\\doesntexist.cpp".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert!(rel_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_ignore_a_directory() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("main.cpp".to_string(), empty_result!());
-        result_map.insert("mydir/prova.h".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &["mydir/*"],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_ignore_a_directory() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("main.cpp".to_string(), empty_result!());
-        result_map.insert("mydir\\prova.h".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &["mydir/*"],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_ignore_multiple_directories() {
-        let mut ignore_dirs = vec!["mydir/*", "mydir2/*"];
-        for _ in 0..2 {
-            // we run the test twice, one with ignore_dirs and the other with ignore_dirs.reverse()
-            let mut result_map: CovResultMap = FxHashMap::default();
-            result_map.insert("main.cpp".to_string(), empty_result!());
-            result_map.insert("mydir/prova.h".to_string(), empty_result!());
-            result_map.insert("mydir2/prova.h".to_string(), empty_result!());
+    // Path equality on Windows alone would overlook backslashes in report names.
+    fn assert_paths(paths: &[&str], expected: &[&str], case: Case<'_>) {
+        let cwd = std::env::current_dir().unwrap();
+        for separator in ["/", "\\"] {
+            let input = paths
+                .iter()
+                .map(|p| (p.replace('/', separator), CovResult::default()))
+                .collect();
             let results = rewrite_paths(
-                result_map,
-                None,
-                None,
-                None,
-                false,
-                &ignore_dirs,
-                &[""; 0],
+                input,
+                case.mapping.clone(),
+                case.root,
+                case.prefix.map(Path::new),
+                case.existing,
+                case.ignore,
+                case.keep,
                 None,
                 Default::default(),
             );
-            let mut count = 0;
-            for (abs_path, rel_path, result) in results {
-                count += 1;
-                assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-                assert_eq!(rel_path, PathBuf::from("main.cpp"));
-                assert_eq!(result, empty_result!());
+            let mut names = Vec::new();
+            for (file, name, result) in results {
+                assert_eq!(file, case.root.unwrap_or(&cwd).join(&name));
+                assert_eq!(result, CovResult::default());
+                names.push(name.into_os_string().into_string().unwrap());
             }
-            assert_eq!(count, 1);
-            ignore_dirs.reverse();
+            names.sort();
+            assert_eq!(names, expected, "input: {paths:?}, separator: {separator}");
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn test_rewrite_paths_ignore_multiple_directories() {
-        let mut ignore_dirs = vec!["mydir/*", "mydir2/*"];
-        for _ in 0..2 {
-            // we run the test twice, one with ignore_dirs and the other with ignore_dirs.reverse()
-            let mut result_map: CovResultMap = FxHashMap::default();
-            result_map.insert("main.cpp".to_string(), empty_result!());
-            result_map.insert("mydir\\prova.h".to_string(), empty_result!());
-            result_map.insert("mydir2\\prova.h".to_string(), empty_result!());
-            let results = rewrite_paths(
-                result_map,
-                None,
-                None,
-                None,
-                false,
-                &ignore_dirs,
-                &[""; 0],
-                None,
-                Default::default(),
+    fn source_root_and_prefix() {
+        assert_paths(&["main.cpp"], &["main.cpp"], Case::default());
+        let root = canonicalize_path("tests").unwrap();
+        for prefix in [
+            "/home/worker/workspace",
+            "C:/Users/worker/workspace",
+            r"C:\Users\worker\workspace",
+        ] {
+            let path = format!("{prefix}/class/main.cpp");
+            assert_paths(
+                &[&path],
+                &["class/main.cpp"],
+                Case {
+                    root: Some(&root),
+                    prefix: Some(prefix),
+                    existing: true,
+                    ..Default::default()
+                },
             );
-            let mut count = 0;
-            for (abs_path, rel_path, result) in results {
-                count += 1;
-                assert_eq!(abs_path, std::env::current_dir().unwrap().join("main.cpp"));
-                assert_eq!(rel_path, PathBuf::from("main.cpp"));
-                assert_eq!(result, empty_result!());
-            }
-            assert_eq!(count, 1);
-            ignore_dirs.reverse();
+            assert_paths(
+                &[&path],
+                &["class/main.cpp"],
+                Case {
+                    prefix: Some(&format!("{prefix}/")),
+                    ..Default::default()
+                },
+            );
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_keep_only_a_directory() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("main.cpp".to_string(), empty_result!());
-        result_map.insert("mydir/prova.h".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &[""; 0],
-            &["mydir/*"],
-            None,
-            Default::default(),
+        assert_paths(
+            &["C:/src/workspace/main.cpp"],
+            &["workspace/main.cpp"],
+            Case {
+                prefix: Some("C:/src/"),
+                ..Default::default()
+            },
         );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("mydir/prova.h")
-            );
-            assert_eq!(rel_path, PathBuf::from("mydir/prova.h"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_keep_only_a_directory() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("main.cpp".to_string(), empty_result!());
-        result_map.insert("mydir\\prova.h".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &[""; 0],
-            &["mydir/*"],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("mydir\\prova.h")
-            );
-            assert_eq!(rel_path, PathBuf::from("mydir\\prova.h"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_keep_only_multiple_directories() {
-        let mut keep_only_dirs = vec!["mydir/*", "mydir2/*"];
-        for _ in 0..2 {
-            // we run the test twice, one with keep_only_dirs and the other with keep_only_dirs.reverse()
-            let mut result_map: CovResultMap = FxHashMap::default();
-            result_map.insert("main.cpp".to_string(), empty_result!());
-            result_map.insert("mydir/prova.h".to_string(), empty_result!());
-            result_map.insert("mydir2/prova.h".to_string(), empty_result!());
-            let results = rewrite_paths(
-                result_map,
-                None,
-                None,
-                None,
-                false,
-                &[""; 0],
-                &keep_only_dirs,
-                None,
-                Default::default(),
-            );
-            let mut count = 0;
-            for (abs_path, rel_path, result) in results {
-                count += 1;
-                assert_ne!(abs_path, PathBuf::from("main.cpp"));
-                assert_ne!(rel_path, PathBuf::from("main.cpp"));
-                assert_eq!(result, empty_result!());
-            }
-            assert_eq!(count, 2);
-            keep_only_dirs.reverse();
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_keep_only_multiple_directories() {
-        let mut keep_only_dirs = vec!["mydir/*", "mydir2/*"];
-        for _ in 0..2 {
-            // we run the test twice, one with keep_only_dirs and the other with keep_only_dirs.reverse()
-            let mut result_map: CovResultMap = FxHashMap::default();
-            result_map.insert("main.cpp".to_string(), empty_result!());
-            result_map.insert("mydir\\prova.h".to_string(), empty_result!());
-            result_map.insert("mydir2\\prova.h".to_string(), empty_result!());
-            let results = rewrite_paths(
-                result_map,
-                None,
-                None,
-                None,
-                false,
-                &[""; 0],
-                &keep_only_dirs,
-                None,
-                Default::default(),
-            );
-            let mut count = 0;
-            for (abs_path, rel_path, result) in results {
-                count += 1;
-                assert_ne!(abs_path, PathBuf::from("main.cpp"));
-                assert_ne!(rel_path, PathBuf::from("main.cpp"));
-                assert_eq!(result, empty_result!());
-            }
-            assert_eq!(count, 2);
-            keep_only_dirs.reverse();
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_keep_only_and_ignore() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("main.rs".to_string(), empty_result!());
-        result_map.insert("foo/keep.rs".to_string(), empty_result!());
-        result_map.insert("foo/not_keep.cpp".to_string(), empty_result!());
-        result_map.insert("foo/bar_ignore.rs".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &["foo/bar_*.rs"],
-            &["foo/*.rs"],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("foo/keep.rs")
-            );
-            assert_eq!(rel_path, PathBuf::from("foo/keep.rs"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_keep_only_and_ignore() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("main.rs".to_string(), empty_result!());
-        result_map.insert("foo\\keep.rs".to_string(), empty_result!());
-        result_map.insert("foo\\not_keep.cpp".to_string(), empty_result!());
-        result_map.insert("foo\\bar_ignore.rs".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &["foo/bar_*.rs"],
-            &["foo/*.rs"],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("foo\\keep.rs")
-            );
-            assert_eq!(rel_path, PathBuf::from("foo\\keep.rs"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
     }
 
     #[test]
     #[should_panic]
-    fn test_rewrite_paths_rewrite_path_using_relative_source_directory() {
-        let result_map: CovResultMap = FxHashMap::default();
-        rewrite_paths(
-            result_map,
-            None,
-            Some(Path::new("tests")),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        )
-        .iter()
-        .any(|_| false);
+    fn reject_relative_source_root() {
+        assert_paths(
+            &[],
+            &[],
+            Case {
+                root: Some(Path::new("tests")),
+                existing: true,
+                ..Default::default()
+            },
+        );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn test_rewrite_paths_rewrite_path_using_absolute_source_directory() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("java/main.java".to_string(), empty_result!());
-        result_map.insert("test/java/main.java".to_string(), empty_result!());
+    fn keep_subfolder_named_like_the_source_root() {
+        let root = canonicalize_path("test").unwrap();
+        assert_paths(
+            &["test/main.rs"],
+            &["test/main.rs"],
+            Case {
+                root: Some(&root),
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn ignore_missing_files() {
+        assert_paths(
+            &["tests/class/main.cpp", "tests/class/doesntexist.cpp"],
+            &["tests/class/main.cpp"],
+            Case {
+                existing: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn include_and_exclude_globs() {
+        let paths = ["main.cpp", "mydir/prova.h", "mydir2/prova.h"];
+        assert_paths(
+            &paths[..2],
+            &paths[..1],
+            Case {
+                ignore: &["mydir/*"],
+                ..Default::default()
+            },
+        );
+        assert_paths(
+            &paths[..2],
+            &paths[1..2],
+            Case {
+                keep: &["mydir/*"],
+                ..Default::default()
+            },
+        );
+        for globs in [["mydir/*", "mydir2/*"], ["mydir2/*", "mydir/*"]] {
+            assert_paths(
+                &paths,
+                &paths[..1],
+                Case {
+                    ignore: &globs,
+                    ..Default::default()
+                },
+            );
+            assert_paths(
+                &paths,
+                &paths[1..],
+                Case {
+                    keep: &globs,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_paths(
+            &[
+                "main.rs",
+                "foo/keep.rs",
+                "foo/not_keep.cpp",
+                "foo/bar_ignore.rs",
+            ],
+            &["foo/keep.rs"],
+            Case {
+                ignore: &["foo/bar_*.rs"],
+                keep: &["foo/*.rs"],
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn resolve_only_java_and_kotlin_partial_paths() {
+        let root = canonicalize_path("test").unwrap();
+        assert_paths(
+            &["java/main.java", "test/java/main.java"],
+            &["java/main.java"],
+            Case {
+                root: Some(&root),
+                existing: true,
+                ..Default::default()
+            },
+        );
+        assert_paths(
+            &["java/main.java", "kt/main.kt", "main.rs"],
+            &["java/main.java", "kotlin/main.kt"],
+            Case {
+                root: Some(&root),
+                existing: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn resolve_package_relative_to_checkout() {
+        let root = canonicalize_path(".").unwrap();
+        assert_paths(
+            &["java/main.java", "kt/main.kt", "main.rs"],
+            &["test/java/main.java", "test/kotlin/main.kt"],
+            Case {
+                root: Some(&root),
+                existing: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn apply_mapping_before_existence_check() {
+        assert_paths(
+            &["class/main.cpp"],
+            &["rewritten/main.cpp"],
+            Case {
+                mapping: Some(json!({"class/main.cpp":"rewritten/main.cpp"})),
+                ..Default::default()
+            },
+        );
+        assert_paths(
+            &["rewritten/main.cpp", "tests/class/main.cpp"],
+            &["tests/class/main.cpp"],
+            Case {
+                mapping: Some(
+                    json!({"rewritten/main.cpp":"tests/class/main.cpp", "tests/class/main.cpp":"rewritten/main.cpp"}),
+                ),
+                existing: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn apply_mapping_before_prefix_and_source_root() {
+        let root = canonicalize_path("tests").unwrap();
+        for (recorded, key, prefix) in [
+            ("/build/file", "/build/file", "/build"),
+            ("C:/build/file", "C:/build/file", "C:/build"),
+            ("C:/build/file", "c:/build/file", "C:/build"),
+            ("C:/build/file", "C:/build/file", "c:/build"),
+            ("C:/build/file", "c:/build/file", "c:/build"),
+        ] {
+            assert_paths(
+                &[recorded],
+                &["tests/class/main.cpp"],
+                Case {
+                    prefix: Some(prefix),
+                    mapping: Some(json!({(key):"tests/class/main.cpp"})),
+                    existing: true,
+                    ..Default::default()
+                },
+            );
+            assert_paths(
+                &[recorded],
+                &["class/main.cpp"],
+                Case {
+                    root: Some(&root),
+                    prefix: Some(prefix),
+                    mapping: Some(json!({(key):"class/main.cpp"})),
+                    existing: true,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn filter_by_coverage() {
+        let mut files = inputs(&["covered.cpp", "uncovered.cpp"]);
+        files.get_mut("covered.cpp").unwrap().lines.insert(42, 1);
+        files.get_mut("uncovered.cpp").unwrap().lines.insert(42, 0);
+        for (covered, name) in [(true, "covered.cpp"), (false, "uncovered.cpp")] {
+            let results = rewrite_paths(
+                files.clone(),
+                None,
+                None,
+                None,
+                false,
+                &[""; 0],
+                &[""; 0],
+                Some(covered),
+                Default::default(),
+            );
+            assert_eq!(
+                results,
+                vec![(
+                    std::env::current_dir().unwrap().join(name),
+                    PathBuf::from(name),
+                    files[name].clone()
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn filter_lines_and_branches() {
+        let mut coverage = CovResult::default();
+        for line in 1..=26 {
+            coverage.lines.insert(line, 1);
+            coverage.branches.insert(line, vec![true]);
+        }
+        let filter = crate::FileFilter::new(
+            Some(regex::Regex::new("excluded line").unwrap()),
+            Some(regex::Regex::new("skip line start").unwrap()),
+            Some(regex::Regex::new("skip line end").unwrap()),
+            Some(regex::Regex::new("excluded branch").unwrap()),
+            Some(regex::Regex::new("skip branch start").unwrap()),
+            Some(regex::Regex::new("skip branch end").unwrap()),
+            Some(PathBuf::from("test/java/skip.json")),
+        );
+        let mut files = CovResultMap::default();
+        files.insert(r"test\java\skip.java".into(), coverage);
         let results = rewrite_paths(
-            result_map,
+            files,
             None,
             Some(&canonicalize_path("test").unwrap()),
             None,
@@ -841,679 +578,18 @@ mod tests {
             &[""; 0],
             &[""; 0],
             None,
-            Default::default(),
+            filter,
         );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("test/java/main.java"));
-            assert_eq!(rel_path, PathBuf::from("java/main.java"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_absolute_source_directory() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("java\\main.java".to_string(), empty_result!());
-        result_map.insert("test\\java\\main.java".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path("test").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
+        assert_eq!(results.len(), 1);
+        let result = &results[0].2;
+        assert_eq!(
+            result.lines.keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 26]
         );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("test\\java\\main.java"));
-            assert_eq!(rel_path, PathBuf::from("java\\main.java"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_subfolder_same_as_root() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("test/main.rs".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path("test").unwrap()),
-            None,
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
+        assert_eq!(
+            result.branches.keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 16, 17, 26]
         );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("test/test/main.rs"));
-            assert_eq!(rel_path, PathBuf::from("test/main.rs"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_subfolder_same_as_root() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("test\\main.rs".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path("test").unwrap()),
-            None,
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("test\\test\\main.rs"));
-            assert_eq!(rel_path, PathBuf::from("test\\main.rs"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_for_java_and_rust() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("java/main.java".to_string(), empty_result!());
-        result_map.insert("main.rs".to_string(), empty_result!());
-        let mut results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path(".").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        assert!(results.len() == 1);
-
-        let (abs_path, rel_path, result) = results.remove(0);
-        assert!(abs_path.is_absolute());
-        assert!(abs_path.ends_with("test/java/main.java"));
-        assert_eq!(rel_path, PathBuf::from("test/java/main.java"));
-        assert_eq!(result, empty_result!());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_for_java_kotlin_and_rust() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("kt/main.kt".to_string(), empty_result!());
-        result_map.insert("main.rs".to_string(), empty_result!());
-
-        let mut results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path(".").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        assert!(results.len() == 1);
-
-        let (abs_path, rel_path, result) = results.remove(0);
-        assert!(abs_path.is_absolute());
-        assert!(abs_path.ends_with("test/kotlin/main.kt"));
-        assert_eq!(rel_path, PathBuf::from("test/kotlin/main.kt"));
-        assert_eq!(result, empty_result!());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_for_java_and_rust() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("java\\main.java".to_string(), empty_result!());
-        result_map.insert("main.rs".to_string(), empty_result!());
-        let mut results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path(".").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        assert!(results.len() == 1);
-
-        let (abs_path, rel_path, result) = results.remove(0);
-        assert!(abs_path.is_absolute());
-        assert!(abs_path.ends_with("test\\java\\main.java"));
-        assert_eq!(rel_path, PathBuf::from("test\\java\\main.java"));
-        assert_eq!(result, empty_result!());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_absolute_source_directory_and_partial_path() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("java/main.java".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path(".").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("test/java/main.java"));
-            assert_eq!(rel_path, PathBuf::from("test/java/main.java"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_absolute_source_directory_and_partial_path() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("java\\main.java".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path(".").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("test\\java\\main.java"));
-            assert_eq!(rel_path, PathBuf::from("test\\java\\main.java"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_and_remove_prefix() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "/home/worker/src/workspace/class/main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path("tests").unwrap()),
-            Some(Path::new("/home/worker/src/workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests/class/main.cpp"));
-            eprintln!("{rel_path:?}");
-            assert_eq!(rel_path, PathBuf::from("class/main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_and_remove_prefix() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:\\Users\\worker\\src\\workspace\\class\\main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path("tests").unwrap()),
-            Some(Path::new("C:\\Users\\worker\\src\\workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("class/main.cpp".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            Some(json!({"class/main.cpp": "rewritten/main.cpp"})),
-            None,
-            None,
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("rewritten/main.cpp")
-            );
-            assert_eq!(rel_path, PathBuf::from("rewritten/main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("class\\main.cpp".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            Some(json!({"class/main.cpp": "rewritten/main.cpp"})),
-            None,
-            None,
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("rewritten\\main.cpp")
-            );
-            assert_eq!(rel_path, PathBuf::from("rewritten\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping_and_ignore_non_existing() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("rewritten/main.cpp".to_string(), empty_result!());
-        result_map.insert("tests/class/main.cpp".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            Some(
-                json!({"rewritten/main.cpp": "tests/class/main.cpp", "tests/class/main.cpp": "rewritten/main.cpp"}),
-            ),
-            None,
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests/class/main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("tests/class/main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping_and_ignore_non_existing() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("rewritten\\main.cpp".to_string(), empty_result!());
-        result_map.insert("tests\\class\\main.cpp".to_string(), empty_result!());
-        let results = rewrite_paths(
-            result_map,
-            Some(
-                json!({"rewritten/main.cpp": "tests/class/main.cpp", "tests/class/main.cpp": "rewritten/main.cpp"}),
-            ),
-            None,
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("tests\\class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping_and_remove_prefix() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "/home/worker/src/workspace/rewritten/main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            Some(json!({"/home/worker/src/workspace/rewritten/main.cpp": "tests/class/main.cpp"})),
-            None,
-            Some(Path::new("/home/worker/src/workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests/class/main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("tests/class/main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping_and_remove_prefix() {
-        // Mapping with uppercase disk and prefix with uppercase disk.
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:\\Users\\worker\\src\\workspace\\rewritten\\main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            Some(
-                json!({"C:/Users/worker/src/workspace/rewritten/main.cpp": "tests/class/main.cpp"}),
-            ),
-            None,
-            Some(Path::new("C:\\Users\\worker\\src\\workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("tests\\class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-
-        // Mapping with lowercase disk and prefix with uppercase disk.
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:\\Users\\worker\\src\\workspace\\rewritten\\main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            Some(
-                json!({"c:/Users/worker/src/workspace/rewritten/main.cpp": "tests/class/main.cpp"}),
-            ),
-            None,
-            Some(Path::new("C:\\Users\\worker\\src\\workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("tests\\class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-
-        // Mapping with uppercase disk and prefix with lowercase disk.
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:\\Users\\worker\\src\\workspace\\rewritten\\main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            Some(
-                json!({"C:/Users/worker/src/workspace/rewritten/main.cpp": "tests/class/main.cpp"}),
-            ),
-            None,
-            Some(Path::new("c:\\Users\\worker\\src\\workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("tests\\class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-
-        // Mapping with lowercase disk and prefix with lowercase disk.
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:\\Users\\worker\\src\\workspace\\rewritten\\main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            Some(
-                json!({"c:/Users/worker/src/workspace/rewritten/main.cpp": "tests/class/main.cpp"}),
-            ),
-            None,
-            Some(Path::new("c:\\Users\\worker\\src\\workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("tests\\class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping_and_source_directory_and_remove_prefix() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "/home/worker/src/workspace/rewritten/main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            Some(json!({"/home/worker/src/workspace/rewritten/main.cpp": "class/main.cpp"})),
-            Some(&canonicalize_path("tests").unwrap()),
-            Some(Path::new("/home/worker/src/workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests/class/main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("class/main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_rewrite_path_using_mapping_and_source_directory_and_remove_prefix() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert(
-            "C:\\Users\\worker\\src\\workspace\\rewritten\\main.cpp".to_string(),
-            empty_result!(),
-        );
-        let results = rewrite_paths(
-            result_map,
-            Some(json!({"C:/Users/worker/src/workspace/rewritten/main.cpp": "class/main.cpp"})),
-            Some(&canonicalize_path("tests").unwrap()),
-            Some(Path::new("C:\\Users\\worker\\src\\workspace")),
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert!(abs_path.is_absolute());
-            assert!(abs_path.ends_with("tests\\class\\main.cpp"));
-            assert_eq!(rel_path, PathBuf::from("class\\main.cpp"));
-            assert_eq!(result, empty_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[test]
-    fn test_rewrite_paths_only_covered() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("covered.cpp".to_string(), covered_result!());
-        result_map.insert("uncovered.cpp".to_string(), uncovered_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &[""; 0],
-            &[""; 0],
-            Some(true),
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("covered.cpp")
-            );
-            assert_eq!(rel_path, PathBuf::from("covered.cpp"));
-            assert_eq!(result, covered_result!());
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[test]
-    fn test_rewrite_paths_only_uncovered() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("covered.cpp".to_string(), covered_result!());
-        result_map.insert("uncovered.cpp".to_string(), uncovered_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            None,
-            None,
-            false,
-            &[""; 0],
-            &[""; 0],
-            Some(false),
-            Default::default(),
-        );
-        let mut count = 0;
-        for (abs_path, rel_path, result) in results {
-            count += 1;
-            assert_eq!(
-                abs_path,
-                std::env::current_dir().unwrap().join("uncovered.cpp")
-            );
-            assert_eq!(rel_path, PathBuf::from("uncovered.cpp"));
-            assert_eq!(result, uncovered_result!());
-        }
-        assert_eq!(count, 1);
     }
 
     #[test]
@@ -1549,93 +625,5 @@ mod tests {
         assert!(!has_no_parent("bar/foo/foo.bar"));
         assert!(!has_no_parent("/"));
         assert!(!has_no_parent("/foo/bar.oof"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_rewrite_paths_filter_lines_and_branches() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("test/java/skip.java".to_string(), skipping_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path("test").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            crate::FileFilter::new(
-                Some(regex::Regex::new("excluded line").unwrap()),
-                Some(regex::Regex::new("skip line start").unwrap()),
-                Some(regex::Regex::new("skip line end").unwrap()),
-                Some(regex::Regex::new("excluded branch").unwrap()),
-                Some(regex::Regex::new("skip branch start").unwrap()),
-                Some(regex::Regex::new("skip branch end").unwrap()),
-                Some(PathBuf::from("test/java/skip.json")),
-            ),
-        );
-        let mut count = 0;
-        for (_, _, result) in results {
-            count += 1;
-            for inc in [1, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 26].iter() {
-                assert!(result.lines.contains_key(inc));
-            }
-            for inc in [4, 6, 7, 17, 18, 19, 20, 21, 22, 23, 24, 25].iter() {
-                assert!(!result.lines.contains_key(inc));
-            }
-
-            for inc in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 16, 17, 26].iter() {
-                assert!(result.branches.contains_key(inc));
-            }
-            for inc in [11, 13, 14, 18, 19, 20, 21, 22, 23, 24, 25].iter() {
-                assert!(!result.branches.contains_key(inc));
-            }
-        }
-        assert_eq!(count, 1);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn test_rewrite_paths_filter_lines_and_branches() {
-        let mut result_map: CovResultMap = FxHashMap::default();
-        result_map.insert("test\\java\\skip.java".to_string(), skipping_result!());
-        let results = rewrite_paths(
-            result_map,
-            None,
-            Some(&canonicalize_path("test").unwrap()),
-            None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            crate::FileFilter::new(
-                Some(regex::Regex::new("excluded line").unwrap()),
-                Some(regex::Regex::new("skip line start").unwrap()),
-                Some(regex::Regex::new("skip line end").unwrap()),
-                Some(regex::Regex::new("excluded branch").unwrap()),
-                Some(regex::Regex::new("skip branch start").unwrap()),
-                Some(regex::Regex::new("skip branch end").unwrap()),
-                Some(PathBuf::from("test\\java\\skip.json")),
-            ),
-        );
-        let mut count = 0;
-        for (_, _, result) in results {
-            count += 1;
-            for inc in [1, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 26].iter() {
-                assert!(result.lines.contains_key(inc));
-            }
-            for inc in [4, 6, 7, 17, 18, 19, 20, 21, 22, 23, 24, 25].iter() {
-                assert!(!result.lines.contains_key(inc));
-            }
-
-            for inc in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 16, 17, 26].iter() {
-                assert!(result.branches.contains_key(inc));
-            }
-            for inc in [11, 13, 14, 18, 19, 20, 21, 22, 23, 24, 25].iter() {
-                assert!(!result.branches.contains_key(inc));
-            }
-        }
-        assert_eq!(count, 1);
     }
 }
