@@ -44,7 +44,9 @@ mod file_walker;
 pub use crate::file_walker::{find_binaries, ParallelWalker};
 
 use log::{error, warn};
+use rustc_hash::FxHashMap;
 use std::fs;
+use std::hash::Hash;
 use std::io::{BufReader, Cursor};
 use std::{
     collections::{btree_map, hash_map},
@@ -101,33 +103,28 @@ pub fn merge_results(result: &mut CovResult, result2: CovResult) -> bool {
     warn_overflow
 }
 
-// Merge exact input names here. Mapping and prefix removal can produce
-// additional aliases, which are merged once all inputs are available.
-fn add_results(results: Vec<(String, CovResult)>, result_map: &SyncCovResultMap) {
-    let mut map = result_map.lock().unwrap();
-    for (path, result) in results {
-        insert_result(&mut map, path, result);
-    }
-}
-
-fn insert_result<K: Eq + std::hash::Hash>(
-    map: &mut rustc_hash::FxHashMap<K, CovResult>,
-    path: K,
-    result: CovResult,
+fn add_results<K: Eq + Hash>(
+    results: impl IntoIterator<Item = (K, CovResult)>,
+    map: &mut FxHashMap<K, CovResult>,
 ) {
-    match map.entry(path) {
-        hash_map::Entry::Occupied(entry) => {
-            if merge_results(entry.into_mut(), result) {
-                warn!("Execution count overflow detected.");
+    let mut warn_overflow = false;
+    for (path, result) in results {
+        match map.entry(path) {
+            hash_map::Entry::Occupied(obj) => {
+                warn_overflow |= merge_results(obj.into_mut(), result);
+            }
+            hash_map::Entry::Vacant(v) => {
+                v.insert(result);
             }
         }
-        hash_map::Entry::Vacant(entry) => {
-            entry.insert(result);
-        }
+    }
+
+    if warn_overflow {
+        warn!("Execution count overflow detected.");
     }
 }
 
-// Replace file paths which have more .. components than normalize_path can handle.
+/// Replace file paths which have more .. components than normalize_path can handle.
 fn rename_external_files(results: &mut [(String, CovResult)], full_path: Option<&Path>) {
     if let Some(gcno_parent) = full_path.and_then(Path::parent) {
         for (file, _) in results.iter_mut() {
@@ -358,17 +355,15 @@ pub fn consumer(
             }
         }
 
-        add_results(new_results, result_map);
+        add_results(new_results, &mut result_map.lock().unwrap());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustc_hash::FxHashMap;
     use std::fs::File;
     use std::io::Read;
-    use std::sync::{Arc, Mutex};
 
     #[test]
     fn test_merge_results() {
@@ -467,11 +462,8 @@ mod tests {
         let mut buf = Vec::new();
         f.read_to_end(&mut buf).unwrap();
         let results = parse_lcov(buf, false, true, false).unwrap();
-        let result_map: Arc<SyncCovResultMap> = Arc::new(Mutex::new(
-            FxHashMap::with_capacity_and_hasher(1, Default::default()),
-        ));
-        add_results(results, &result_map);
-        let result_map = Arc::try_unwrap(result_map).unwrap().into_inner().unwrap();
+        let mut result_map = CovResultMap::default();
+        add_results(results, &mut result_map);
         let root = canonicalize_path("test/relative_path").unwrap();
         let results = rewrite_paths(
             result_map,
@@ -506,11 +498,8 @@ mod tests {
         let mut buf = Vec::new();
         f.read_to_end(&mut buf).unwrap();
         let results = parse_lcov(buf, false, true, false).unwrap();
-        let result_map: Arc<SyncCovResultMap> = Arc::new(Mutex::new(
-            FxHashMap::with_capacity_and_hasher(3, Default::default()),
-        ));
-        add_results(results, &result_map);
-        let result_map = Arc::try_unwrap(result_map).unwrap().into_inner().unwrap();
+        let mut result_map = CovResultMap::default();
+        add_results(results, &mut result_map);
 
         assert!(result_map.len() == 3);
     }

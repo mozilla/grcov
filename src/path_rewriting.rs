@@ -348,8 +348,7 @@ pub fn rewrite_paths(
             .collect::<FxHashMap<_, _>>()
     });
 
-    let mut resolved = FxHashMap::default();
-    for (path, result) in result_map {
+    let paths = result_map.into_iter().filter_map(|(path, result)| {
         let path = path.replace('\\', "/");
 
         // Get path from the mapping.
@@ -370,10 +369,11 @@ pub fn rewrite_paths(
         };
 
         // Get absolute path to the source file.
-        if let Some(paths) = get_abs_path(source_dir, rel_path) {
-            crate::insert_result(&mut resolved, paths, result);
-        }
-    }
+        let paths = get_abs_path(source_dir, rel_path)?;
+        Some((paths, result))
+    });
+    let mut resolved = FxHashMap::default();
+    crate::add_results(paths, &mut resolved);
 
     let results = resolved
         .into_par_iter()
