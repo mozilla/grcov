@@ -190,11 +190,10 @@ struct Opt {
     /// Specifies the output config file.
     #[arg(long, value_name = "PATH", alias = "output-config-file")]
     output_config_file: Option<PathBuf>,
-    /// Specifies the root directory of the source files.
+    /// Look up source files under this directory (default: current directory).
     #[arg(short, long, value_name = "DIRECTORY")]
     source_dir: Option<PathBuf>,
-    /// Specifies a prefix to remove from the paths (e.g. if grcov is run on a different machine
-    /// than the one that generated the code coverage information).
+    /// Strip this build path prefix from recorded file names.
     #[arg(short, long, value_name = "PATH")]
     prefix_dir: Option<PathBuf>,
     /// Ignore source files that can't be found on the disk.
@@ -209,6 +208,7 @@ struct Opt {
     /// Keep only files/directories specified as globs.
     #[arg(long = "keep-only", value_name = "PATH", num_args = 1)]
     keep_dir: Vec<String>,
+    /// Map recorded paths using a JSON object before stripping the prefix.
     #[arg(long, value_name = "PATH")]
     path_mapping: Option<PathBuf>,
     /// Enables parsing branch coverage information.
@@ -272,6 +272,7 @@ struct Opt {
     /// Sets coverage decimal point precision on output reports.
     #[arg(long, value_name = "NUMBER", default_value = "2")]
     precision: usize,
+    /// Use the GCNO directory for file names with no directory component.
     #[arg(long = "guess-directory-when-missing")]
     guess_directory: bool,
     /// Set the branch for coveralls report. Defaults to 'master'.

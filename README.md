@@ -17,6 +17,7 @@ This is a project initiated by Mozilla to gather code coverage results on Firefo
 - [man grcov](#man-grcov)
 - [How to get grcov](#how-to-get-grcov)
 - [Usage](#usage)
+  - [Source paths](#source-paths)
   - [Example: How to generate source-based coverage for a Rust project](#example-how-to-generate-source-based-coverage-for-a-rust-project)
   - [Example: How to generate .gcda files for C/C++](#example-how-to-generate-gcda-files-for-cc)
   - [Generate a coverage report from coverage artifacts](#generate-a-coverage-report-from-coverage-artifacts)
@@ -73,11 +74,10 @@ Options:
           Specifies the output config file
 
   -s, --source-dir <DIRECTORY>
-          Specifies the root directory of the source files
+          Look up source files under this directory (default: current directory)
 
   -p, --prefix-dir <PATH>
-          Specifies a prefix to remove from the paths (e.g. if grcov is run on a different machine
-          than the one that generated the code coverage information)
+          Strip this build path prefix from recorded file names
 
       --ignore-not-existing
           Ignore source files that can't be found on the disk
@@ -89,7 +89,7 @@ Options:
           Keep only files/directories specified as globs
 
       --path-mapping <PATH>
-
+          Map recorded paths using a JSON object before stripping the prefix
 
       --branch
           Enables parsing branch coverage information
@@ -141,7 +141,7 @@ Options:
           [default: 2]
 
       --guess-directory-when-missing
-
+          Use the GCNO directory for file names with no directory component
 
       --vcs-branch <VCS BRANCH>
           Set the branch for coveralls report. Defaults to 'master'
@@ -196,6 +196,36 @@ you can run `cargo install grcov`.
 
 ## Usage
 
+### Source paths
+
+Run grcov from the repository root when coverage already contains paths such as
+`src/lib.rs`. Use `-s` to point to a different checkout and `-p` to strip a build
+directory recorded by another machine. The build directory need not exist locally.
+
+```sh
+# Produce repository-relative LCOV on a worker without a checkout.
+grcov raw.info -p /builds/worker/checkouts/gecko -t lcov -o ci.info
+
+# Use that LCOV with a local checkout.
+grcov ci.info -s /checkout/firefox --ignore-not-existing -t covdir
+
+# Or do both in one run.
+grcov raw.info -p /builds/worker/checkouts/gecko -s /checkout/firefox --ignore-not-existing -t covdir
+```
+
+grcov applies any JSON path mapping first, then strips the matching prefix.
+Absolute paths inside the source root become relative to it. Other absolute paths
+stay absolute. Records with the same normalized report path merge before filtering.
+Symlink names are preserved.
+
+If you previously used `-s src` with a recorded path of `src/lib.rs`, grcov now
+looks for `src/src/lib.rs`. Run from the repository root to report `src/lib.rs`,
+or use `-s src -p src` to report `lib.rs`.
+
+For partial Java and Kotlin paths, pass `-s` explicitly to search the checkout.
+grcov leaves ambiguous matches unresolved. For GCNO inputs that record only a
+filename, `--guess-directory-when-missing` uses the GCNO directory.
+
 ### Example: How to generate source-based coverage for a Rust project
 
 1. Install the llvm-tools or llvm-tools component:
@@ -237,7 +267,7 @@ Pass `--coverage` to `clang` or `gcc` (or for older gcc versions pass `-ftest-co
 Generate a html coverage report like this:
 
 ```sh
-grcov . -s . --binary-path ./target/debug/ -t html --branch --ignore-not-existing -o ./target/debug/coverage/
+grcov . --binary-path ./target/debug/ -t html --branch --ignore-not-existing -o ./target/debug/coverage/
 ```
 
 N.B.: The `--binary-path` argument is only necessary for source-based coverage.
