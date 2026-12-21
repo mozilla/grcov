@@ -107,7 +107,6 @@ fn bench_lib_consumer(b: &mut Bencher) {
                 .spawn(move || {
                     consumer(
                         &working_dir,
-                        None,
                         &result_map,
                         receiver,
                         false,

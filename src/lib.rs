@@ -101,42 +101,33 @@ pub fn merge_results(result: &mut CovResult, result2: CovResult) -> bool {
     warn_overflow
 }
 
-fn add_results(
-    results: Vec<(String, CovResult)>,
-    result_map: &SyncCovResultMap,
-    source_dir: Option<&Path>,
-) {
+// Merge exact input names here. Mapping and prefix removal can produce
+// additional aliases, which are merged once all inputs are available.
+fn add_results(results: Vec<(String, CovResult)>, result_map: &SyncCovResultMap) {
     let mut map = result_map.lock().unwrap();
-    let mut warn_overflow = false;
-    for result in results.into_iter() {
-        let path = match source_dir {
-            Some(source_dir) => {
-                // the goal here is to be able to merge results for paths like foo/./bar and foo/bar
-                if let Ok(p) = canonicalize_path(source_dir.join(&result.0)) {
-                    String::from(p.to_str().unwrap())
-                } else {
-                    result.0
-                }
-            }
-            None => result.0,
-        };
-        let entry = map.entry(path);
-        match entry {
-            hash_map::Entry::Occupied(obj) => {
-                warn_overflow |= merge_results(obj.into_mut(), result.1);
-            }
-            hash_map::Entry::Vacant(v) => {
-                v.insert(result.1);
-            }
-        };
-    }
-
-    if warn_overflow {
-        warn!("Execution count overflow detected.");
+    for (path, result) in results {
+        insert_result(&mut map, path, result);
     }
 }
 
-/// Replace file paths which have more .. components than normalize_path can handle.
+fn insert_result<K: Eq + std::hash::Hash>(
+    map: &mut rustc_hash::FxHashMap<K, CovResult>,
+    path: K,
+    result: CovResult,
+) {
+    match map.entry(path) {
+        hash_map::Entry::Occupied(entry) => {
+            if merge_results(entry.into_mut(), result) {
+                warn!("Execution count overflow detected.");
+            }
+        }
+        hash_map::Entry::Vacant(entry) => {
+            entry.insert(result);
+        }
+    }
+}
+
+// Replace file paths which have more .. components than normalize_path can handle.
 fn rename_external_files(results: &mut [(String, CovResult)], full_path: Option<&Path>) {
     if let Some(gcno_parent) = full_path.and_then(Path::parent) {
         for (file, _) in results.iter_mut() {
@@ -185,7 +176,6 @@ macro_rules! try_parse {
 
 pub fn consumer(
     working_dir: &Path,
-    source_dir: Option<&Path>,
     result_map: &SyncCovResultMap,
     receiver: JobReceiver,
     branch_enabled: bool,
@@ -368,7 +358,7 @@ pub fn consumer(
             }
         }
 
-        add_results(new_results, result_map, source_dir);
+        add_results(new_results, result_map);
     }
 }
 
@@ -480,19 +470,24 @@ mod tests {
         let result_map: Arc<SyncCovResultMap> = Arc::new(Mutex::new(
             FxHashMap::with_capacity_and_hasher(1, Default::default()),
         ));
-        add_results(
-            results,
-            &result_map,
-            Some(Path::new("./test/relative_path")),
-        );
+        add_results(results, &result_map);
         let result_map = Arc::try_unwrap(result_map).unwrap().into_inner().unwrap();
-
-        assert!(result_map.len() == 1);
-
-        let cpp_file =
-            canonicalize_path(Path::new("./test/relative_path/foo/bar/oof.cpp")).unwrap();
-        let cpp_file = cpp_file.to_str().unwrap();
-        let cov_result = result_map.get(cpp_file).unwrap();
+        let root = canonicalize_path("test/relative_path").unwrap();
+        let results = rewrite_paths(
+            result_map,
+            None,
+            Some(&root),
+            None,
+            true,
+            &[""; 0],
+            &[""; 0],
+            None,
+            Default::default(),
+        );
+        assert_eq!(results.len(), 1);
+        let (file, path, cov_result) = &results[0];
+        assert_eq!(file, &root.join("foo/bar/oof.cpp"));
+        assert_eq!(path, Path::new("foo/bar/oof.cpp"));
 
         assert_eq!(
             cov_result.lines,
@@ -505,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ignore_relative_path() {
+    fn test_keep_raw_paths_until_rewriting() {
         let mut f = File::open("./test/relative_path/relative_path.info")
             .expect("Failed to open lcov file");
         let mut buf = Vec::new();
@@ -514,7 +509,7 @@ mod tests {
         let result_map: Arc<SyncCovResultMap> = Arc::new(Mutex::new(
             FxHashMap::with_capacity_and_hasher(3, Default::default()),
         ));
-        add_results(results, &result_map, None);
+        add_results(results, &result_map);
         let result_map = Arc::try_unwrap(result_map).unwrap().into_inner().unwrap();
 
         assert!(result_map.len() == 3);

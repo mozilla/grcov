@@ -62,3 +62,14 @@ fn relative_paths_work_from_the_repository_root() {
     let args = ["--ignore-not-existing", "-t", "files"];
     assert_eq!(report(dir, "coverage.info", &args).trim(), "src/lib.rs");
 }
+
+#[test]
+fn merge_aliases_before_filtering_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = record("build/src/lib.rs", 2) + &record("src/./lib.rs", 3);
+    fs::write(dir.join("coverage.info"), input).unwrap();
+    let lcov = report(dir, "coverage.info", &["-p", "build", "-t", "lcov"]);
+    assert_eq!(lcov.matches("SF:").count(), 1);
+    assert!(lcov.lines().any(|line| line == "DA:1,5"));
+}

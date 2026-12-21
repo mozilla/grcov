@@ -348,31 +348,36 @@ pub fn rewrite_paths(
             .collect::<FxHashMap<_, _>>()
     });
 
-    let results = result_map
+    let mut resolved = FxHashMap::default();
+    for (path, result) in result_map {
+        let path = path.replace('\\', "/");
+
+        // Get path from the mapping.
+        let rel_path = apply_mapping(&path_mapping, &path);
+
+        // Remove prefix from the path.
+        let rel_path = remove_prefix(prefix_dir, rel_path);
+
+        // Try mapping a partial path to a full path.
+        let rel_path = if map_partial_path_needed
+            && PARTIAL_PATH_EXTENSION
+                .iter()
+                .any(|&ext| check_extension(&rel_path, ext))
+        {
+            map_partial_path(&file_to_paths, rel_path)
+        } else {
+            rel_path
+        };
+
+        // Get absolute path to the source file.
+        if let Some(paths) = get_abs_path(source_dir, rel_path) {
+            crate::insert_result(&mut resolved, paths, result);
+        }
+    }
+
+    let results = resolved
         .into_par_iter()
-        .filter_map(move |(path, mut result)| {
-            let path = path.replace('\\', "/");
-
-            // Get path from the mapping.
-            let rel_path = apply_mapping(&path_mapping, &path);
-
-            // Remove prefix from the path.
-            let rel_path = remove_prefix(prefix_dir, rel_path);
-
-            // Try mapping a partial path to a full path.
-            let rel_path = if map_partial_path_needed
-                && PARTIAL_PATH_EXTENSION
-                    .iter()
-                    .any(|&ext| check_extension(&rel_path, ext))
-            {
-                map_partial_path(&file_to_paths, rel_path)
-            } else {
-                rel_path
-            };
-
-            // Get absolute path to the source file.
-            let (abs_path, rel_path) = get_abs_path(source_dir, rel_path)?;
-
+        .filter_map(move |((abs_path, rel_path), mut result)| {
             if to_ignore_globset.is_match(&rel_path) {
                 return None;
             }
@@ -1044,7 +1049,7 @@ mod tests {
             assert_eq!(rel_path, PathBuf::from("java/main.java"));
             assert_eq!(result, empty_result!());
         }
-        assert_eq!(count, 2);
+        assert_eq!(count, 1);
     }
 
     #[cfg(windows)]
@@ -1072,7 +1077,7 @@ mod tests {
             assert_eq!(rel_path, PathBuf::from("java\\main.java"));
             assert_eq!(result, empty_result!());
         }
-        assert_eq!(count, 2);
+        assert_eq!(count, 1);
     }
 
     #[cfg(unix)]

@@ -453,7 +453,6 @@ fn main() {
         let receiver = receiver.clone();
         let result_map = Arc::clone(&result_map);
         let working_dir = tmp_path.join(format!("{i}"));
-        let source_root = source_root.clone();
         let binary_path = opt.binary_path.clone();
         let branch_enabled = opt.branch;
         let functions_enabled = !opt.no_functions;
@@ -466,7 +465,6 @@ fn main() {
                 fs::create_dir(&working_dir).expect("Failed to create working directory");
                 consumer(
                     &working_dir,
-                    source_root.as_deref(),
                     &result_map,
                     receiver,
                     branch_enabled,
