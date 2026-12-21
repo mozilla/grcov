@@ -471,11 +471,10 @@ mod tests {
             None,
             Some(&root),
             None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
+            CoverageFilter {
+                ignore_not_existing: true,
+                ..Default::default()
+            },
         );
         assert_eq!(results.len(), 1);
         let (file, path, cov_result) = &results[0];
