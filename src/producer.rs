@@ -1,3 +1,4 @@
+use log::warn;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::env;
@@ -181,7 +182,14 @@ impl Archive {
                 let mut zip = zip.borrow_mut();
                 for i in 0..zip.len() {
                     let mut file = zip.by_index(i).unwrap();
-                    let path = PathBuf::from(file.name().unwrap().as_ref());
+                    let name = file.name().unwrap().into_owned();
+                    let path = PathBuf::from(&name);
+                    // Only accept plain relative entry names, as the name is used
+                    // both to look up the entry and to build paths in the temp dir.
+                    if file.enclosed_name().as_deref() != Some(path.as_path()) {
+                        warn!("Skipping ZIP entry with unsupported name: {name:?}");
+                        continue;
+                    }
                     self.handle_file(
                         Some(&mut file),
                         &path,
@@ -1156,6 +1164,58 @@ mod tests {
         ];
 
         check_produced(tmp_path, &receiver, expected);
+    }
+
+    #[test]
+    fn test_zip_producer_skips_unsupported_entry_names() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let (sender, receiver) = unbounded();
+
+        let outer_dir = tempfile::tempdir().expect("Failed to create temporary directory");
+        let tmp_path = outer_dir.path().join("tmp");
+        fs::create_dir(&tmp_path).unwrap();
+        let abs_dir = outer_dir.path().join("abs");
+        let zip_path = outer_dir.path().join("entries.zip");
+
+        let names = [
+            "../parent.profraw".to_string(),
+            "dir/../../nested.profraw".to_string(),
+            format!("{}/absolute.profraw", abs_dir.to_str().unwrap()),
+            "good.profraw".to_string(),
+        ];
+        {
+            let mut zip = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for name in &names {
+                zip.start_file(name.as_str(), options).unwrap();
+                zip.write_all(b"data").unwrap();
+            }
+            zip.finish().unwrap();
+        }
+
+        producer(
+            &tmp_path,
+            &[zip_path.to_str().unwrap().to_string()],
+            &sender,
+            false,
+            false,
+        );
+
+        let expected = vec![(ItemFormat::Profraw, true, "good_1.profraw", false)];
+        check_produced(tmp_path.clone(), &receiver, expected);
+
+        assert!(!outer_dir.path().join("parent_1.profraw").exists());
+        assert!(!outer_dir.path().join("nested_1.profraw").exists());
+        assert!(!abs_dir.exists());
+        let mut entries: Vec<_> = fs::read_dir(&tmp_path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec!["good_1.profraw"]);
     }
 
     // Test extracting info files.
