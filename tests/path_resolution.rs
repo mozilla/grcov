@@ -149,3 +149,28 @@ fn only_unresolved_jvm_paths_need_a_source_lookup() {
     assert!(lcov.lines().any(|line| line == "DA:1,7"));
     assert!(lcov.lines().any(|line| line == "DA:1,1"));
 }
+
+#[test]
+fn windows_mapping_and_prefix_work_on_any_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("coverage.info"), record(r"c:\obj\foo.h", 3)).unwrap();
+    fs::write(
+        dir.join("map.json"),
+        r#"{"C:/obj/foo.h":"D:\\build\\src\\foo.h"}"#,
+    )
+    .unwrap();
+    let files = report(
+        dir,
+        "coverage.info",
+        &[
+            "--path-mapping",
+            "map.json",
+            "-p",
+            r"d:\build",
+            "-t",
+            "files",
+        ],
+    );
+    assert_eq!(files.trim(), "src/foo.h");
+}

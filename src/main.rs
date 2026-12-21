@@ -7,7 +7,6 @@ use crossbeam_channel::bounded;
 use log::error;
 use regex::Regex;
 use rustc_hash::FxHashMap;
-use serde_json::Value;
 use simplelog::{ColorChoice, Config, LevelFilter, TermLogger, TerminalMode, WriteLogger};
 use std::fs::{self, File};
 use std::ops::Deref;
@@ -410,13 +409,11 @@ fn main() {
         FxHashMap::with_capacity_and_hasher(20_000, Default::default()),
     ));
     let (sender, receiver) = bounded(2 * num_threads);
-    let path_mapping: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
 
     let producer = {
         let sender: JobSender = sender.clone();
         let tmp_path = tmp_path.clone();
         let path_mapping_file = opt.path_mapping;
-        let path_mapping = Arc::clone(&path_mapping);
         let paths = opt.paths;
         let is_llvm = opt.llvm;
 
@@ -431,15 +428,12 @@ fn main() {
                     is_llvm,
                 );
 
-                let mut path_mapping = path_mapping.lock().unwrap();
-                *path_mapping = if let Some(path) = path_mapping_file {
+                if let Some(path) = path_mapping_file {
                     let file = File::open(path).unwrap();
                     Some(serde_json::from_reader(file).unwrap())
                 } else {
-                    producer_path_mapping_buf.map(|producer_path_mapping_buf| {
-                        serde_json::from_slice(&producer_path_mapping_buf).unwrap()
-                    })
-                };
+                    producer_path_mapping_buf.map(|buf| serde_json::from_slice(&buf).unwrap())
+                }
             })
             .unwrap()
     };
@@ -478,9 +472,7 @@ fn main() {
         parsers.push(t);
     }
 
-    if producer.join().is_err() {
-        process::exit(1);
-    }
+    let path_mapping = producer.join().unwrap_or_else(|_| process::exit(1));
 
     // Poison the receiver, now that the producer is finished.
     for _ in 0..num_threads {
@@ -495,9 +487,6 @@ fn main() {
 
     let result_map_mutex = Arc::try_unwrap(result_map).unwrap();
     let result_map = result_map_mutex.into_inner().unwrap();
-
-    let path_mapping_mutex = Arc::try_unwrap(path_mapping).unwrap();
-    let path_mapping = path_mapping_mutex.into_inner().unwrap();
 
     let iterator = rewrite_paths(
         result_map,

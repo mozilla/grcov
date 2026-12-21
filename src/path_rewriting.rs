@@ -9,16 +9,6 @@ use std::path::{Component, Path, PathBuf};
 use crate::defs::*;
 use crate::filter::*;
 
-fn to_lowercase_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().unwrap().to_lowercase().collect::<String>() + c.as_str()
-}
-
-fn to_uppercase_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().unwrap().to_uppercase().collect::<String>() + c.as_str()
-}
-
 pub fn canonicalize_path<P: AsRef<Path>>(path: P) -> io::Result<PathBuf> {
     let path = fs::canonicalize(path)?;
 
@@ -73,30 +63,57 @@ pub fn normalize_path<P: AsRef<Path>>(path: P, warn_on_failure: bool) -> Option<
     Some(ret)
 }
 
-// Search the source file's path in the mapping.
-fn apply_mapping(mapping: &Option<Value>, path: &str) -> PathBuf {
-    if let Some(mapping) = mapping {
-        if let Some(p) = mapping.get(to_lowercase_first(path)) {
-            return PathBuf::from(p.as_str().unwrap());
-        } else if let Some(p) = mapping.get(to_uppercase_first(path)) {
-            return PathBuf::from(p.as_str().unwrap());
-        }
+// Coverage and prefix arguments can come from Windows even on a Unix host.
+fn recorded_path(path: &str) -> String {
+    let mut path = path.replace('\\', "/");
+    if path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic() {
+        path[..1].make_ascii_uppercase();
     }
-
-    PathBuf::from(path)
+    path
 }
 
 // A report name depends only on the recorded path and the configured roots.
 // Never use the existence or the target of a symlink to choose a name.
-struct PathResolver<'a> {
+struct PathResolver {
     root: PathBuf,
-    prefix: Option<&'a Path>,
+    prefix: Option<PathBuf>,
+    mapping: FxHashMap<String, PathBuf>,
 }
 
-impl PathResolver<'_> {
-    fn report_path(&self, path: &Path) -> Option<PathBuf> {
+impl PathResolver {
+    fn new(source_dir: Option<&Path>, prefix: Option<&Path>, mapping: Option<Value>) -> Self {
+        let root = source_dir.map(Path::to_owned).unwrap_or_else(|| {
+            std::env::current_dir().expect("Cannot determine the current directory")
+        });
+        assert!(root.is_absolute());
+        let prefix = prefix.map(|path| match path.to_str() {
+            Some(path) => PathBuf::from(recorded_path(path)),
+            None => path.to_owned(),
+        });
+        let mut paths = FxHashMap::default();
+        if let Some(Value::Object(entries)) = mapping {
+            for (from, to) in entries {
+                let to = to.as_str().expect("Invalid path mapping");
+                paths.insert(recorded_path(&from), PathBuf::from(recorded_path(to)));
+            }
+        }
+        Self {
+            root,
+            prefix,
+            mapping: paths,
+        }
+    }
+
+    fn report_path(&self, recorded: &str) -> Option<PathBuf> {
+        let recorded = recorded_path(recorded);
+        let path = self
+            .mapping
+            .get(&recorded)
+            .map(PathBuf::as_path)
+            .unwrap_or_else(|| Path::new(&recorded));
         let path = self
             .prefix
+            .as_deref()
             .and_then(|prefix| path.strip_prefix(prefix).ok())
             .unwrap_or(path);
         let path = normalize_path(path, true)?;
@@ -135,14 +152,7 @@ pub fn rewrite_paths(
     let to_ignore_globset = to_globset(to_ignore_dirs);
     let to_keep_globset = to_globset(to_keep_dirs);
 
-    let root = source_dir.map(Path::to_owned).unwrap_or_else(|| {
-        std::env::current_dir().expect("Cannot determine the current directory")
-    });
-    assert!(root.is_absolute());
-    let resolver = PathResolver {
-        root,
-        prefix: prefix_dir,
-    };
+    let resolver = PathResolver::new(source_dir, prefix_dir, path_mapping);
 
     let incl_explicit = file_filter.incl_explicit.as_ref().map(|incl_explicit| {
         let json_str = fs::read_to_string(incl_explicit).unwrap();
@@ -157,12 +167,7 @@ pub fn rewrite_paths(
     });
 
     let paths = result_map.into_iter().filter_map(|(path, result)| {
-        let path = path.replace('\\', "/");
-
-        // Get path from the mapping.
-        let rel_path = apply_mapping(&path_mapping, &path);
-
-        let rel_path = resolver.report_path(&rel_path)?;
+        let rel_path = resolver.report_path(&path)?;
 
         Some((rel_path, result))
     });
@@ -241,27 +246,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn test_to_lowercase_first() {
-        assert_eq!(to_lowercase_first("marco"), "marco");
-        assert_eq!(to_lowercase_first("Marco"), "marco");
-    }
-
-    #[test]
-    #[should_panic]
-    fn test_to_lowercase_first_empty() {
-        to_lowercase_first("");
-    }
-
-    #[test]
-    fn test_to_uppercase_first() {
-        assert_eq!(to_uppercase_first("marco"), "Marco");
-        assert_eq!(to_uppercase_first("Marco"), "Marco");
-    }
-
-    #[test]
-    #[should_panic]
-    fn test_to_uppercase_first_empty() {
-        to_uppercase_first("");
+    fn normalize_only_drive_letter_case() {
+        assert_eq!(recorded_path(r"c:\Users\Me"), "C:/Users/Me");
+        assert_eq!(recorded_path("Src/main.rs"), "Src/main.rs");
+        assert_eq!(recorded_path(""), "");
     }
 
     macro_rules! empty_result {
