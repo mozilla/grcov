@@ -163,10 +163,16 @@ fn sysroot_from(rustc: &OsStr) -> Result<String, Box<dyn Error>> {
         .output()
         .map_err(|e| format!("Failed to run {rustc:?} to find the LLVM tools: {e}. {hint}"))?;
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        let detail = if stderr.is_empty() {
+            String::new()
+        } else {
+            format!(": {stderr}")
+        };
         return Err(format!(
-            "{rustc:?} --print sysroot failed ({}): {}{hint}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "{rustc:?} --print sysroot failed ({}){detail}\n{hint}",
+            output.status
         )
         .into());
     }
@@ -240,14 +246,31 @@ mod tests {
         assert!(err.contains("--llvm-path"), "{}", err);
     }
 
+    // `false` exists everywhere grcov's tests run on unix and exits 1.
+    #[cfg(unix)]
     #[test]
     fn test_sysroot_from_failing_rustc_reports_status() {
-        // `false` exists everywhere grcov's tests run on unix and exits 1.
-        #[cfg(unix)]
-        {
-            let err = sysroot_from(OsStr::new("false")).unwrap_err().to_string();
-            assert!(err.contains("\"false\" --print sysroot failed"), "{}", err);
-        }
+        let err = sysroot_from(OsStr::new("false")).unwrap_err().to_string();
+        assert!(err.contains("\"false\" --print sysroot failed"), "{}", err);
+    }
+
+    // stderr without a trailing newline must not run into the hint.
+    #[cfg(unix)]
+    #[test]
+    fn test_sysroot_from_failing_rustc_separates_stderr_and_hint() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let rustc = tmp_dir.path().join("rustc");
+        fs::write(&rustc, "#!/bin/sh\nprintf 'no sysroot here' >&2\nexit 3\n").unwrap();
+        fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = sysroot_from(rustc.as_os_str()).unwrap_err().to_string();
+        assert!(
+            err.contains("(exit status: 3): no sysroot here\nInstall Rust"),
+            "{}",
+            err
+        );
     }
 
     fn get_binary_path(name: &str) -> String {
