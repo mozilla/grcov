@@ -132,17 +132,23 @@ fn fixup_rel_path(source_dir: Option<&Path>, abs_path: &Path, rel_path: PathBuf)
 }
 
 // Get the absolute path for the source file's path, resolving symlinks.
-fn get_abs_path(source_dir: Option<&Path>, rel_path: PathBuf) -> Option<(PathBuf, PathBuf)> {
+fn get_abs_path(
+    source_dir: Option<&Path>,
+    rel_path: PathBuf,
+    allow_guess: bool,
+) -> Option<(PathBuf, PathBuf)> {
     let mut abs_path = if !rel_path.is_relative() {
         rel_path.to_owned()
     } else if let Some(source_dir) = source_dir {
-        if !cfg!(windows) {
-            guess_abs_path(source_dir, &rel_path)
+        #[cfg(windows)]
+        let path = PathBuf::from(rel_path.to_str().unwrap().replace('/', "\\"));
+        #[cfg(not(windows))]
+        let path = &rel_path;
+
+        if allow_guess {
+            guess_abs_path(source_dir, path.as_path())
         } else {
-            guess_abs_path(
-                source_dir,
-                &PathBuf::from(&rel_path.to_str().unwrap().replace('/', "\\")),
-            )
+            source_dir.join(path)
         }
     } else {
         rel_path.to_owned()
@@ -244,6 +250,10 @@ pub fn rewrite_paths(
     filter_option: Option<bool>,
     file_filter: crate::FileFilter,
 ) -> Vec<ResultTuple> {
+    // An explicit prefix is the only overlap the caller wants removed.
+    let allow_guess = prefix_dir.is_none();
+    let prefix_dir = prefix_dir.or(source_dir);
+
     let to_ignore_globset = to_globset(to_ignore_dirs);
     let to_keep_globset = to_globset(to_keep_dirs);
 
@@ -373,7 +383,7 @@ pub fn rewrite_paths(
             };
 
             // Get absolute path to the source file.
-            let (abs_path, rel_path) = get_abs_path(source_dir, rel_path)?;
+            let (abs_path, rel_path) = get_abs_path(source_dir, rel_path, allow_guess)?;
 
             if to_ignore_globset.is_match(&rel_path) {
                 return None;

@@ -78,6 +78,7 @@ Options:
   -p, --prefix-dir <PATH>
           Specifies a prefix to remove from the paths (e.g. if grcov is run on a different machine
           than the one that generated the code coverage information)
+          Disables guessing when a path overlaps the source directory
 
       --ignore-not-existing
           Ignore source files that can't be found on the disk

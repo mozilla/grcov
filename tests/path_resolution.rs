@@ -62,3 +62,25 @@ fn rejects_a_directory_as_a_guessed_file() {
         ""
     );
 }
+
+#[test]
+fn explicit_prefix_prevents_additional_stripping() {
+    for path in ["build/src/lib.rs", "src/lib.rs"] {
+        assert_eq!(
+            reported_path(path, &["lib.rs"], &["-p", "build"]),
+            "src/lib.rs"
+        );
+    }
+}
+
+#[test]
+fn explicit_prefix_can_remove_the_overlap() {
+    assert_eq!(
+        reported_path(
+            "build/src/lib.rs",
+            &["lib.rs"],
+            &["-p", "build/src", "--ignore-not-existing"]
+        ),
+        "lib.rs"
+    );
+}
