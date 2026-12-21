@@ -212,3 +212,17 @@ fn filter_by_coverage_after_including_ranges_and_excluding_lines() {
     *args.last_mut().unwrap() = "uncovered";
     assert_eq!(report(dir, "coverage.info", &args).trim(), "excluded.rs");
 }
+
+#[test]
+fn explicit_mapping_overrides_discovered_mapping() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("coverage.info"), record("alias.h", 1)).unwrap();
+    fs::write(dir.join("linked-files-map.json"), r#"{"alias.h":"auto.h"}"#).unwrap();
+    fs::write(dir.join("custom.json"), r#"{"alias.h":"explicit.h"}"#).unwrap();
+    let args = ["linked-files-map.json", "-t", "files"];
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "auto.h");
+    let mut args = args.to_vec();
+    args.extend(["--path-mapping", "custom.json"]);
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "explicit.h");
+}

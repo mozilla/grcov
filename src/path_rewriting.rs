@@ -1,6 +1,6 @@
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -27,44 +27,36 @@ pub fn has_no_parent(path: &str) -> bool {
 }
 
 pub fn normalize_path<P: AsRef<Path>>(path: P, warn_on_failure: bool) -> Option<PathBuf> {
-    // Copied from Cargo sources: https://github.com/rust-lang/cargo/blob/911f0b94e5c10f514b13affbeccd5fd2661a32d9/src/cargo/util/paths.rs#L60
-    let mut components = path.as_ref().components().peekable();
-    let mut ret = if let Some(c @ Component::Prefix(..)) = components.peek().cloned() {
-        components.next();
-        PathBuf::from(c.as_os_str())
-    } else {
-        PathBuf::new()
-    };
-
-    for component in components {
+    let path = path.as_ref();
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
         match component {
-            Component::Prefix(..) => unreachable!(),
-            Component::RootDir => {
-                ret.push(component.as_os_str());
-            }
             Component::CurDir => {}
             Component::ParentDir => {
-                if !ret.pop() {
+                if !normalized.pop() {
                     if warn_on_failure {
                         eprintln!(
-                            "Warning: {:?} cannot be normalized because of \"..\", so skip it.",
-                            path.as_ref()
+                            "Warning: {path:?} cannot be normalized because of \"..\", so skip it."
                         );
                     }
                     return None;
                 }
             }
-            Component::Normal(c) => {
-                ret.push(c);
-            }
+            other => normalized.push(other.as_os_str()),
         }
     }
-    Some(ret)
+    Some(normalized)
 }
 
+/// Recorded names and their replacements from a JSON path mapping.
+pub type PathMapping = BTreeMap<String, String>;
+
 // Coverage and prefix arguments can come from Windows even on a Unix host.
-fn recorded_path(path: &str) -> String {
-    let mut path = path.replace('\\', "/");
+fn recorded_path(path: impl Into<String>) -> String {
+    let mut path = path.into();
+    if path.contains('\\') {
+        path = path.replace('\\', "/");
+    }
     if path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic() {
         path[..1].make_ascii_uppercase();
     }
@@ -80,7 +72,7 @@ struct PathResolver {
 }
 
 impl PathResolver {
-    fn new(source_dir: Option<&Path>, prefix: Option<&Path>, mapping: Option<Value>) -> Self {
+    fn new(source_dir: Option<&Path>, prefix: Option<&Path>, mapping: Option<PathMapping>) -> Self {
         let root = source_dir.map(Path::to_owned).unwrap_or_else(|| {
             std::env::current_dir().expect("Cannot determine the current directory")
         });
@@ -89,21 +81,19 @@ impl PathResolver {
             Some(path) => PathBuf::from(recorded_path(path)),
             None => path.to_owned(),
         });
-        let mut paths = FxHashMap::default();
-        if let Some(Value::Object(entries)) = mapping {
-            for (from, to) in entries {
-                let to = to.as_str().expect("Invalid path mapping");
-                paths.insert(recorded_path(&from), PathBuf::from(recorded_path(to)));
-            }
-        }
+        let mapping = mapping
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(from, to)| (recorded_path(from), PathBuf::from(recorded_path(to))))
+            .collect();
         Self {
             root,
             prefix,
-            mapping: paths,
+            mapping,
         }
     }
 
-    fn report_path(&self, recorded: &str) -> Option<PathBuf> {
+    fn report_path(&self, recorded: String) -> Option<PathBuf> {
         let recorded = recorded_path(recorded);
         let path = self
             .mapping
@@ -129,14 +119,14 @@ impl PathResolver {
 
 pub fn rewrite_paths(
     result_map: CovResultMap,
-    path_mapping: Option<Value>,
+    path_mapping: Option<PathMapping>,
     source_dir: Option<&Path>,
     prefix_dir: Option<&Path>,
     filter: CoverageFilter,
 ) -> Vec<ResultTuple> {
     let resolver = PathResolver::new(source_dir, prefix_dir, path_mapping);
     let paths = result_map.into_iter().filter_map(|(path, result)| {
-        let rel_path = resolver.report_path(&path)?;
+        let rel_path = resolver.report_path(path)?;
 
         Some((rel_path, result))
     });
@@ -152,6 +142,8 @@ pub fn rewrite_paths(
         .filter_map(|(name, mut result)| {
             let file = resolver.filesystem_path(&name);
             filter.apply(&file, &name, &mut result)?;
+            // PathBuf::push uses native separators on Windows.
+            #[cfg(windows)]
             let name = PathBuf::from(name.to_str().unwrap().replace('\\', "/"));
             Some((file, name, result))
         })
@@ -161,7 +153,6 @@ pub fn rewrite_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn normalize_only_drive_letter_case() {
@@ -181,7 +172,7 @@ mod tests {
     struct Case<'a> {
         root: Option<&'a Path>,
         prefix: Option<&'a str>,
-        mapping: Option<Value>,
+        mapping: Option<PathMapping>,
         existing: bool,
         ignore: &'a [&'a str],
         keep: &'a [&'a str],
@@ -389,7 +380,10 @@ mod tests {
             &["class/main.cpp"],
             &["rewritten/main.cpp"],
             Case {
-                mapping: Some(json!({"class/main.cpp":"rewritten/main.cpp"})),
+                mapping: Some(PathMapping::from([(
+                    "class/main.cpp".into(),
+                    "rewritten/main.cpp".into(),
+                )])),
                 ..Default::default()
             },
         );
@@ -397,9 +391,10 @@ mod tests {
             &["rewritten/main.cpp", "tests/class/main.cpp"],
             &["tests/class/main.cpp"],
             Case {
-                mapping: Some(
-                    json!({"rewritten/main.cpp":"tests/class/main.cpp", "tests/class/main.cpp":"rewritten/main.cpp"}),
-                ),
+                mapping: Some(PathMapping::from([
+                    ("rewritten/main.cpp".into(), "tests/class/main.cpp".into()),
+                    ("tests/class/main.cpp".into(), "rewritten/main.cpp".into()),
+                ])),
                 existing: true,
                 ..Default::default()
             },
@@ -421,7 +416,10 @@ mod tests {
                 &["tests/class/main.cpp"],
                 Case {
                     prefix: Some(prefix),
-                    mapping: Some(json!({(key):"tests/class/main.cpp"})),
+                    mapping: Some(PathMapping::from([(
+                        key.into(),
+                        "tests/class/main.cpp".into(),
+                    )])),
                     existing: true,
                     ..Default::default()
                 },
@@ -432,7 +430,7 @@ mod tests {
                 Case {
                     root: Some(&root),
                     prefix: Some(prefix),
-                    mapping: Some(json!({(key):"class/main.cpp"})),
+                    mapping: Some(PathMapping::from([(key.into(), "class/main.cpp".into())])),
                     existing: true,
                     ..Default::default()
                 },
@@ -528,6 +526,33 @@ mod tests {
         );
         assert!(normalize_path("../bar/oof/", true).is_none());
         assert!(normalize_path("bar/foo/../../../oof/", true).is_none());
+    }
+
+    #[test]
+    fn normalize_absolute_paths_without_crossing_the_root() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            normalize_path(root.join("a/../b"), false),
+            Some(root.join("b"))
+        );
+        assert!(normalize_path(root.join("../b"), false).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preserve_windows_prefixes() {
+        for root in [r"C:\", r"\\server\share\"] {
+            let path = Path::new(root);
+            assert_eq!(
+                normalize_path(path.join(r"a\..\b"), false),
+                Some(path.join("b"))
+            );
+        }
     }
 
     #[test]
