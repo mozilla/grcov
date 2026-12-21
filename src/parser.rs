@@ -634,7 +634,8 @@ pub fn parse_gcov(gcov_path: &Path) -> Result<Vec<(String, CovResult)>, ParserEr
         }
         remove_newline(&mut l);
 
-        let l = unsafe { str::from_utf8_unchecked(&l) };
+        // The gcov file is input data, so it may contain invalid UTF-8.
+        let l = String::from_utf8_lossy(&l);
 
         let mut key_value = l.splitn(2, ':');
         let key = try_next!(key_value, l);
@@ -3157,5 +3158,26 @@ TN:http_3a_2f_2fweb_2dplatform_2etest_3a8000_2freferrer_2dpolicy_2fgen_2fsrcdoc_
         let mut file = BufReader::new(&f);
         let results = parse_gocov(&mut file).unwrap();
         assert_eq!(results, expected);
+    }
+
+    #[test]
+    fn test_parser_gcov_invalid_utf8() {
+        let tmp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
+        let gcov_path = tmp_dir.path().join("invalid_utf8.gcov");
+        let mut content = b"file:/tmp/caf".to_vec();
+        // Latin-1 "\xe9" and a code point above U+10FFFF: neither is valid UTF-8.
+        content.extend_from_slice(&[0xe9, b'_', 0xf4, 0x90, 0x80, 0x80]);
+        content.extend_from_slice(b".c\nlcount:1,1\nlcount:2,0\n");
+        std::fs::write(&gcov_path, content).unwrap();
+
+        let results = parse_gcov(&gcov_path).unwrap();
+        assert_eq!(results.len(), 1);
+        let (ref source_name, ref result) = results[0];
+        assert_eq!(
+            source_name,
+            "/tmp/caf\u{FFFD}_\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}.c"
+        );
+        assert!(source_name.chars().all(|c| c != '\0'));
+        assert_eq!(result.lines, [(1, 1), (2, 0)].iter().cloned().collect());
     }
 }
