@@ -90,17 +90,19 @@ fn apply_mapping(mapping: &Option<Value>, path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-// If the join of the source and the relative path is a file, return it.
-// Otherwise, remove common part between the source's end and the relative
-// path's start.
-fn guess_abs_path(prefix_dir: &Path, path: &Path) -> PathBuf {
-    let full_path = prefix_dir.join(path);
+// Prefer the recorded path. For example, with -s src and src/lib.rs,
+// only drop the repeated src component if that locates a real file.
+fn guess_abs_path(source_dir: &Path, path: &Path) -> PathBuf {
+    let full_path = source_dir.join(path);
     if full_path.is_file() {
         return full_path;
     }
     for ancestor in path.ancestors() {
-        if prefix_dir.ends_with(ancestor) && !ancestor.as_os_str().is_empty() {
-            return prefix_dir.join(path.strip_prefix(ancestor).unwrap());
+        if !ancestor.as_os_str().is_empty() && source_dir.ends_with(ancestor) {
+            let candidate = source_dir.join(path.strip_prefix(ancestor).unwrap());
+            if candidate.is_file() {
+                return candidate;
+            }
         }
     }
     full_path

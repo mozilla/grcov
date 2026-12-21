@@ -49,3 +49,16 @@ fn prefers_an_existing_nested_file() {
         "src/lib.rs"
     );
 }
+
+#[test]
+fn preserves_the_recorded_path_when_neither_file_exists() {
+    assert_eq!(reported_path("src/missing.rs", &[], &[]), "src/missing.rs");
+}
+
+#[test]
+fn rejects_a_directory_as_a_guessed_file() {
+    assert_eq!(
+        reported_path("src/lib.rs", &["lib.rs/child"], &["--ignore-not-existing"]),
+        ""
+    );
+}
