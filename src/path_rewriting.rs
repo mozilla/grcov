@@ -1,4 +1,3 @@
-use globset::{Glob, GlobSet, GlobSetBuilder};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -128,44 +127,14 @@ impl PathResolver {
     }
 }
 
-fn to_globset(dirs: &[impl AsRef<str>]) -> GlobSet {
-    let mut glob_builder = GlobSetBuilder::new();
-
-    for dir in dirs {
-        glob_builder.add(Glob::new(dir.as_ref()).unwrap());
-    }
-
-    glob_builder.build().unwrap()
-}
-
 pub fn rewrite_paths(
     result_map: CovResultMap,
     path_mapping: Option<Value>,
     source_dir: Option<&Path>,
     prefix_dir: Option<&Path>,
-    ignore_not_existing: bool,
-    to_ignore_dirs: &[impl AsRef<str>],
-    to_keep_dirs: &[impl AsRef<str>],
-    filter_option: Option<bool>,
-    file_filter: crate::FileFilter,
+    filter: CoverageFilter,
 ) -> Vec<ResultTuple> {
-    let to_ignore_globset = to_globset(to_ignore_dirs);
-    let to_keep_globset = to_globset(to_keep_dirs);
-
     let resolver = PathResolver::new(source_dir, prefix_dir, path_mapping);
-
-    let incl_explicit = file_filter.incl_explicit.as_ref().map(|incl_explicit| {
-        let json_str = fs::read_to_string(incl_explicit).unwrap();
-        let entries: FxHashMap<PathBuf, Vec<(u32, u32)>> = serde_json::from_str(&json_str).unwrap();
-        entries
-            .into_iter()
-            .filter_map(|(path, ranges)| {
-                let path = normalize_path(path, true)?;
-                Some((resolver.filesystem_path(&path), ranges))
-            })
-            .collect::<FxHashMap<_, _>>()
-    });
-
     let paths = result_map.into_iter().filter_map(|(path, result)| {
         let rel_path = resolver.report_path(&path)?;
 
@@ -175,68 +144,18 @@ pub fn rewrite_paths(
     crate::add_results(paths, &mut resolved);
 
     if let Some(root) = source_dir {
-        crate::jvm_paths::resolve_partial_paths(root, &mut resolved, &to_ignore_globset);
+        crate::jvm_paths::resolve_partial_paths(root, &mut resolved, &filter.ignore);
     }
 
-    let results = resolved
+    resolved
         .into_par_iter()
-        .filter_map(move |(rel_path, mut result)| {
-            if to_ignore_globset.is_match(&rel_path) {
-                return None;
-            }
-
-            if !to_keep_globset.is_empty() && !to_keep_globset.is_match(&rel_path) {
-                return None;
-            }
-
-            let abs_path = resolver.filesystem_path(&rel_path);
-            if ignore_not_existing && !abs_path.is_file() {
-                return None;
-            }
-
-            if let Some(incl_explicit) = &incl_explicit {
-                match incl_explicit.get(&abs_path) {
-                    Some(ranges) => {
-                        let included = |line| {
-                            ranges
-                                .iter()
-                                .any(|&(start, end)| line >= start && line <= end)
-                        };
-                        result.lines.retain(|&line, _| included(line));
-                        result.branches.retain(|&line, _| included(line));
-                    }
-                    None => return None,
-                }
-            }
-
-            // Always return results with '/'.
-            let rel_path = PathBuf::from(rel_path.to_str().unwrap().replace('\\', "/"));
-
-            for filter in file_filter.create(&abs_path) {
-                match filter {
-                    crate::FilterType::Both(number) => {
-                        result.branches.remove(&number);
-                        result.lines.remove(&number);
-                    }
-                    crate::FilterType::Line(number) => {
-                        result.lines.remove(&number);
-                    }
-                    crate::FilterType::Branch(number) => {
-                        result.branches.remove(&number);
-                    }
-                }
-            }
-
-            match filter_option {
-                Some(true) if !is_covered(&result) => return None,
-                Some(false) if is_covered(&result) => return None,
-                _ => (),
-            }
-
-            Some((abs_path, rel_path, result))
-        });
-
-    results.collect()
+        .filter_map(|(name, mut result)| {
+            let file = resolver.filesystem_path(&name);
+            filter.apply(&file, &name, &mut result)?;
+            let name = PathBuf::from(name.to_str().unwrap().replace('\\', "/"));
+            Some((file, name, result))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -276,16 +195,14 @@ mod tests {
                 .iter()
                 .map(|p| (p.replace('/', separator), CovResult::default()))
                 .collect();
+            let mut filter = CoverageFilter::new(case.ignore, case.keep);
+            filter.ignore_not_existing = case.existing;
             let results = rewrite_paths(
                 input,
                 case.mapping.clone(),
                 case.root,
                 case.prefix.map(Path::new),
-                case.existing,
-                case.ignore,
-                case.keep,
-                None,
-                Default::default(),
+                filter,
             );
             let mut names = Vec::new();
             for (file, name, result) in results {
@@ -534,11 +451,10 @@ mod tests {
                 None,
                 None,
                 None,
-                false,
-                &[""; 0],
-                &[""; 0],
-                Some(covered),
-                Default::default(),
+                CoverageFilter {
+                    covered: Some(covered),
+                    ..Default::default()
+                },
             );
             assert_eq!(
                 results,
@@ -574,11 +490,11 @@ mod tests {
             None,
             Some(&canonicalize_path("test").unwrap()),
             None,
-            true,
-            &[""; 0],
-            &[""; 0],
-            None,
-            filter,
+            CoverageFilter {
+                ignore_not_existing: true,
+                files: filter,
+                ..Default::default()
+            },
         );
         assert_eq!(results.len(), 1);
         let result = &results[0].2;
