@@ -465,7 +465,7 @@ pub fn parse_lcov(
                             }
                             let taken = iter
                                 .take_while(|&&c| c != b'\n' && c != b'\r')
-                                .any(|&x| x != b'-');
+                                .any(|&x| matches!(x, b'1'..=b'9'));
                             add_branch(&mut cur_branches, line_no, branch_number, taken);
                         } else {
                             iter.take_while(|&&c| c != b'\n').last();
@@ -1248,6 +1248,33 @@ mod tests {
         let func = result.functions.get("logConsoleMessage").unwrap();
         assert_eq!(func.start, 21);
         assert!(!func.executed);
+    }
+
+    #[test]
+    fn test_lcov_parser_branch_execution_counts() {
+        let buf = b"SF:file.js\n\
+            BRDA:1,0,0,-\n\
+            BRDA:1,0,1,0\n\
+            BRDA:1,0,2,000\n\
+            BRDA:1,0,3,1\n\
+            BRDA:1,0,4,10\n\
+            BRDA:1,0,5,010\n\
+            DA:1,1\n\
+            end_of_record\n"
+            .to_vec();
+        let results = parse_lcov(buf, true, true, false).unwrap();
+
+        assert_eq!(results.len(), 1);
+        let (source_name, result) = &results[0];
+        assert_eq!(source_name, "file.js");
+        assert_eq!(
+            result.branches,
+            [(1, vec![false, false, false, true, true, true])]
+                .iter()
+                .cloned()
+                .collect()
+        );
+        assert_eq!(result.lines, [(1, 1)].iter().cloned().collect());
     }
 
     #[test]
