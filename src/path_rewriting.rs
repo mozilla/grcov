@@ -1,14 +1,10 @@
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use log::error;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
-use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use walkdir::{DirEntry, WalkDir};
 
 use crate::defs::*;
 use crate::filter::*;
@@ -122,64 +118,6 @@ impl PathResolver {
     }
 }
 
-fn check_extension(path: &Path, e: &str) -> bool {
-    if let Some(ext) = &path.extension() {
-        if let Some(ext) = ext.to_str() {
-            ext == e
-        } else {
-            false
-        }
-    } else {
-        false
-    }
-}
-
-fn map_partial_path(file_to_paths: &FxHashMap<String, Vec<PathBuf>>, path: PathBuf) -> PathBuf {
-    let options = file_to_paths.get(path.file_name().unwrap().to_str().unwrap());
-
-    if options.is_none() {
-        return path;
-    }
-
-    let options = options.unwrap();
-
-    if options.len() == 1 {
-        return options[0].clone();
-    }
-
-    let mut result: Option<&PathBuf> = None;
-    for option in options {
-        if option.ends_with(&path) {
-            if let Some(value) = result {
-                error!("Only one file in the repository should end with {} ({} and {} both end with that).",
-                path.display(),
-                value.display(),
-                option.display());
-            } else {
-                result = Some(option)
-            }
-        }
-    }
-
-    if let Some(result) = result {
-        result.clone()
-    } else {
-        path
-    }
-}
-
-fn is_hidden(entry: &DirEntry) -> bool {
-    entry
-        .file_name()
-        .to_str()
-        .map(|s| s.starts_with('.'))
-        .unwrap_or(false)
-}
-
-fn is_symbolic_link(entry: &DirEntry) -> bool {
-    entry.path_is_symlink()
-}
-
 fn to_globset(dirs: &[impl AsRef<str>]) -> GlobSet {
     let mut glob_builder = GlobSetBuilder::new();
 
@@ -189,8 +127,6 @@ fn to_globset(dirs: &[impl AsRef<str>]) -> GlobSet {
 
     glob_builder.build().unwrap()
 }
-
-const PARTIAL_PATH_EXTENSION: &[&str] = &["java", "kt"];
 
 pub fn rewrite_paths(
     result_map: CovResultMap,
@@ -208,89 +144,6 @@ pub fn rewrite_paths(
 
     let resolver = PathResolver::new(source_dir, prefix_dir, path_mapping);
 
-    // Traverse source dir and store covered paths, reversed.
-    //
-    // This is a pre-requisite of the `map_partial_path` function, which is needed for Java.
-    let mut file_to_paths: FxHashMap<String, Vec<PathBuf>> = FxHashMap::default();
-    let mut map_partial_path_needed = false;
-    if let Some(ref source_dir) = source_dir {
-        // Calling walkdir over a large directory tree can take a significant time, so we want to
-        // execute this only when `map_partial_path` is actually needed.
-        //
-        // The function's purpose is to figure out whether a covered path is inside a subdirectory.
-
-        // This only happens for Java, so if there are no Java files, we don't need to do it.
-        let has_java = result_map.keys().any(|path| {
-            PARTIAL_PATH_EXTENSION
-                .iter()
-                .any(|&ext| check_extension(Path::new(&path), ext))
-        });
-
-        // If all covered paths are direct childs of the source directory, then that function will
-        // do nothing, and we don't have to do its pre-requisite data gathering.
-        if has_java {
-            map_partial_path_needed = result_map.par_iter().any(|(path, _result)| {
-                let mut path = Path::new(path);
-                if let Some(prefix) = &prefix_dir {
-                    path = path.strip_prefix(prefix).unwrap_or(path);
-                }
-                !source_dir.join(path).exists()
-            })
-        }
-
-        if map_partial_path_needed {
-            // `map_partial_path` looks up paths based on the file name, so we only need to process
-            // files whose name is in the coverage map. This filtering provides significant speed
-            // increases when most files in the source directory are not in the coverage map.
-            let covered_names = result_map
-                .keys()
-                .map(|path| {
-                    path.rsplit_once(['\\', '/'])
-                        .map(|(_dir, file)| file)
-                        .unwrap_or(path.as_str())
-                })
-                .map(OsStr::new)
-                .collect::<HashSet<_>>();
-
-            for entry in WalkDir::new(source_dir)
-                .into_iter()
-                .filter_entry(|e| !is_hidden(e) && !is_symbolic_link(e))
-            {
-                let entry = entry.unwrap_or_else(|_| {
-                    panic!("Failed to open directory '{}'.", source_dir.display())
-                });
-
-                if !PARTIAL_PATH_EXTENSION
-                    .iter()
-                    .any(|&ext| check_extension(entry.path(), ext))
-                {
-                    continue;
-                }
-
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-
-                if !covered_names.contains(entry.file_name()) {
-                    continue;
-                }
-
-                let path = entry.path().strip_prefix(source_dir).unwrap();
-                if to_ignore_globset.is_match(path) {
-                    continue;
-                }
-                let path = path.to_path_buf();
-
-                let name = entry.file_name().to_str().unwrap();
-                if let Some(paths) = file_to_paths.get_mut(name) {
-                    paths.push(path);
-                } else {
-                    file_to_paths.insert(name.to_string(), vec![path]);
-                }
-            }
-        }
-    }
-
     let incl_explicit = file_filter.incl_explicit.as_ref().map(|incl_explicit| {
         let json_str = fs::read_to_string(incl_explicit).unwrap();
         let entries: FxHashMap<PathBuf, Vec<(u32, u32)>> = serde_json::from_str(&json_str).unwrap();
@@ -306,21 +159,14 @@ pub fn rewrite_paths(
     let paths = result_map.into_iter().filter_map(|(path, result)| {
         let rel_path = resolver.report_path(path)?;
 
-        // Try mapping a partial path to a full path.
-        let rel_path = if map_partial_path_needed
-            && PARTIAL_PATH_EXTENSION
-                .iter()
-                .any(|&ext| check_extension(&rel_path, ext))
-        {
-            map_partial_path(&file_to_paths, rel_path)
-        } else {
-            rel_path
-        };
-
         Some((rel_path, result))
     });
     let mut resolved = FxHashMap::default();
     crate::add_results(paths, &mut resolved);
+
+    if let Some(root) = source_dir {
+        crate::jvm_paths::resolve_partial_paths(root, &mut resolved, &to_ignore_globset);
+    }
 
     let results = resolved
         .into_par_iter()

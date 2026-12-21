@@ -223,7 +223,8 @@ looks for `src/src/lib.rs`. Run from the repository root to report `src/lib.rs`,
 or use `-s src -p src` to report `lib.rs`.
 
 For partial Java and Kotlin paths, pass `-s` explicitly to search the checkout.
-For GCNO inputs that record only a filename, `--guess-directory-when-missing` uses the GCNO directory.
+grcov leaves ambiguous matches unresolved. For GCNO inputs that record only a
+filename, `--guess-directory-when-missing` uses the GCNO directory.
 
 ### Example: How to generate source-based coverage for a Rust project
 

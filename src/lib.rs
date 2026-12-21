@@ -21,6 +21,7 @@ pub use crate::filter::*;
 
 mod symlink;
 
+mod jvm_paths;
 mod path_rewriting;
 pub use crate::path_rewriting::*;
 
