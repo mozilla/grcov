@@ -366,15 +366,6 @@ fn main() {
         );
     }
 
-    let file_filter = FileFilter::new(
-        opt.excl_line,
-        opt.excl_start,
-        opt.excl_stop,
-        opt.excl_br_line,
-        opt.excl_br_start,
-        opt.excl_br_stop,
-        opt.incl_explicit,
-    );
     let demangle = !opt.no_demangle;
 
     panic::set_hook(Box::new(|panic_info| {
@@ -395,6 +386,19 @@ fn main() {
         });
         error!("A panic occurred at {filename}:{line}: {cause}");
     }));
+
+    let mut filter = CoverageFilter::new(&opt.ignore_dir, &opt.keep_dir);
+    filter.ignore_not_existing = opt.ignore_not_existing;
+    filter.covered = filter_option;
+    filter.files = FileFilter::new(
+        opt.excl_line,
+        opt.excl_start,
+        opt.excl_stop,
+        opt.excl_br_line,
+        opt.excl_br_start,
+        opt.excl_br_stop,
+        opt.incl_explicit,
+    );
 
     let num_threads: usize = opt.threads.unwrap_or_else(|| 1.max(num_cpus::get() - 1));
     let source_root = opt
@@ -494,11 +498,7 @@ fn main() {
         path_mapping,
         source_root.as_deref(),
         opt.prefix_dir.as_deref(),
-        opt.ignore_not_existing,
-        &opt.ignore_dir,
-        &opt.keep_dir,
-        filter_option,
-        file_filter,
+        filter,
     );
     let mut sorted_iterator: Option<Vec<ResultTuple>> = None;
 

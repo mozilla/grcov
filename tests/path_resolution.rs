@@ -195,6 +195,44 @@ fn windows_mapping_and_prefix_work_on_any_host() {
 }
 
 #[test]
+fn filter_by_coverage_after_including_ranges_and_excluding_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let root = grcov::canonicalize_path(dir).unwrap().join("checkout");
+    fs::create_dir(&root).unwrap();
+    let mut input = String::new();
+    for file in ["excluded.rs", "included.rs", "unlisted.rs"] {
+        fs::write(root.join(file), "first\nsecond // skip\nthird\n").unwrap();
+        input.push_str(&format!(
+            "SF:build/{file}\nDA:1,0\nDA:2,1\nDA:3,2\nend_of_record\n"
+        ));
+    }
+    fs::write(dir.join("coverage.info"), input).unwrap();
+    let ranges = serde_json::json!({
+        "./excluded.rs": [[1, 2]],
+        (root.join("included.rs").to_str().unwrap()): [[2, 3]]
+    });
+    fs::write(dir.join("ranges.json"), ranges.to_string()).unwrap();
+    let mut args = [
+        "-s",
+        "checkout",
+        "-p",
+        "build",
+        "--incl-explicit",
+        "ranges.json",
+        "--excl-line",
+        "skip",
+        "-t",
+        "files",
+        "--filter",
+        "covered",
+    ];
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "included.rs");
+    *args.last_mut().unwrap() = "uncovered";
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "excluded.rs");
+}
+
+#[test]
 fn explicit_mapping_overrides_discovered_mapping() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

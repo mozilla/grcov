@@ -169,11 +169,7 @@ fn bench_rewrite_paths(b: &mut Bencher) {
             None,
             Some(&root),
             Some(&prefix),
-            false,
-            &[""; 0],
-            &[""; 0],
-            None,
-            Default::default(),
+            CoverageFilter::default(),
         );
         assert_eq!(files.len(), 1_000);
         black_box(files)
