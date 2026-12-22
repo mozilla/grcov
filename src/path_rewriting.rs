@@ -110,7 +110,7 @@ impl PathResolver {
             .as_deref()
             .and_then(|prefix| path.strip_prefix(prefix).ok())
             .unwrap_or(path);
-        let path = normalize_path(path, true)?;
+        let path = normalize_path(self.root.join(path), true)?;
         Some(match path.strip_prefix(&self.root) {
             Ok(relative) => relative.to_owned(),
             Err(_) => path,

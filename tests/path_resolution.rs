@@ -64,6 +64,25 @@ fn relative_paths_work_from_the_repository_root() {
 }
 
 #[test]
+fn parent_components_are_resolved_against_the_source_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("bar")).unwrap();
+    fs::write(dir.join("x.cpp"), "").unwrap();
+    fs::write(dir.join("bar/in.cpp"), "").unwrap();
+    let input = record("../x.cpp", 1) + &record("../bar/in.cpp", 2);
+    fs::write(dir.join("coverage.info"), input).unwrap();
+
+    let args = ["-s", "bar", "--ignore-not-existing", "-t", "files"];
+    let files = report(dir, "coverage.info", &args);
+    let external = grcov::canonicalize_path(dir.join("x.cpp")).unwrap();
+    let external = external.to_str().unwrap().replace('\\', "/");
+    assert_eq!(files.lines().count(), 2);
+    assert!(files.lines().any(|name| name == external));
+    assert!(files.lines().any(|name| name == "in.cpp"));
+}
+
+#[test]
 fn merge_aliases_before_filtering_coverage() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
