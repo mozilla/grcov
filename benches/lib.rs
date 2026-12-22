@@ -107,7 +107,6 @@ fn bench_lib_consumer(b: &mut Bencher) {
                 .spawn(move || {
                     consumer(
                         &working_dir,
-                        None,
                         &result_map,
                         receiver,
                         false,
@@ -145,5 +144,38 @@ fn bench_lib_consumer(b: &mut Bencher) {
         for parser in parsers {
             parser.join().unwrap();
         }
+    });
+}
+
+// A CI report and a local report can describe the same checkout using
+// build-absolute and repository-relative names. No source tree is required.
+#[bench]
+fn bench_rewrite_paths(b: &mut Bencher) {
+    let root = std::env::current_dir().unwrap();
+    let prefix = root.join("build");
+    let mut inputs = CovResultMap::default();
+    for i in 0..1_000 {
+        let path = format!("src/module_{i}/lib.rs");
+        inputs.insert(
+            prefix.join(&path).to_str().unwrap().to_owned(),
+            CovResult::default(),
+        );
+        inputs.insert(path, CovResult::default());
+    }
+
+    b.iter(|| {
+        let files = rewrite_paths(
+            inputs.clone(),
+            None,
+            Some(&root),
+            Some(&prefix),
+            false,
+            &[""; 0],
+            &[""; 0],
+            None,
+            Default::default(),
+        );
+        assert_eq!(files.len(), 1_000);
+        black_box(files)
     });
 }

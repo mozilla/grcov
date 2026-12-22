@@ -44,7 +44,9 @@ mod file_walker;
 pub use crate::file_walker::{find_binaries, ParallelWalker};
 
 use log::{error, warn};
+use rustc_hash::FxHashMap;
 use std::fs;
+use std::hash::Hash;
 use std::io::{BufReader, Cursor};
 use std::{
     collections::{btree_map, hash_map},
@@ -101,34 +103,20 @@ pub fn merge_results(result: &mut CovResult, result2: CovResult) -> bool {
     warn_overflow
 }
 
-fn add_results(
-    results: Vec<(String, CovResult)>,
-    result_map: &SyncCovResultMap,
-    source_dir: Option<&Path>,
+fn add_results<K: Eq + Hash>(
+    results: impl IntoIterator<Item = (K, CovResult)>,
+    map: &mut FxHashMap<K, CovResult>,
 ) {
-    let mut map = result_map.lock().unwrap();
     let mut warn_overflow = false;
-    for result in results.into_iter() {
-        let path = match source_dir {
-            Some(source_dir) => {
-                // the goal here is to be able to merge results for paths like foo/./bar and foo/bar
-                if let Ok(p) = canonicalize_path(source_dir.join(&result.0)) {
-                    String::from(p.to_str().unwrap())
-                } else {
-                    result.0
-                }
-            }
-            None => result.0,
-        };
-        let entry = map.entry(path);
-        match entry {
+    for (path, result) in results {
+        match map.entry(path) {
             hash_map::Entry::Occupied(obj) => {
-                warn_overflow |= merge_results(obj.into_mut(), result.1);
+                warn_overflow |= merge_results(obj.into_mut(), result);
             }
             hash_map::Entry::Vacant(v) => {
-                v.insert(result.1);
+                v.insert(result);
             }
-        };
+        }
     }
 
     if warn_overflow {
@@ -185,7 +173,6 @@ macro_rules! try_parse {
 
 pub fn consumer(
     working_dir: &Path,
-    source_dir: Option<&Path>,
     result_map: &SyncCovResultMap,
     receiver: JobReceiver,
     branch_enabled: bool,
@@ -368,17 +355,15 @@ pub fn consumer(
             }
         }
 
-        add_results(new_results, result_map, source_dir);
+        add_results(new_results, &mut result_map.lock().unwrap());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustc_hash::FxHashMap;
     use std::fs::File;
     use std::io::Read;
-    use std::sync::{Arc, Mutex};
 
     #[test]
     fn test_merge_results() {
@@ -477,22 +462,24 @@ mod tests {
         let mut buf = Vec::new();
         f.read_to_end(&mut buf).unwrap();
         let results = parse_lcov(buf, false, true, false).unwrap();
-        let result_map: Arc<SyncCovResultMap> = Arc::new(Mutex::new(
-            FxHashMap::with_capacity_and_hasher(1, Default::default()),
-        ));
-        add_results(
-            results,
-            &result_map,
-            Some(Path::new("./test/relative_path")),
+        let mut result_map = CovResultMap::default();
+        add_results(results, &mut result_map);
+        let root = canonicalize_path("test/relative_path").unwrap();
+        let results = rewrite_paths(
+            result_map,
+            None,
+            Some(&root),
+            None,
+            true,
+            &[""; 0],
+            &[""; 0],
+            None,
+            Default::default(),
         );
-        let result_map = Arc::try_unwrap(result_map).unwrap().into_inner().unwrap();
-
-        assert!(result_map.len() == 1);
-
-        let cpp_file =
-            canonicalize_path(Path::new("./test/relative_path/foo/bar/oof.cpp")).unwrap();
-        let cpp_file = cpp_file.to_str().unwrap();
-        let cov_result = result_map.get(cpp_file).unwrap();
+        assert_eq!(results.len(), 1);
+        let (file, path, cov_result) = &results[0];
+        assert_eq!(file, &root.join("foo/bar/oof.cpp"));
+        assert_eq!(path, Path::new("foo/bar/oof.cpp"));
 
         assert_eq!(
             cov_result.lines,
@@ -505,17 +492,14 @@ mod tests {
     }
 
     #[test]
-    fn test_ignore_relative_path() {
+    fn test_keep_raw_paths_until_rewriting() {
         let mut f = File::open("./test/relative_path/relative_path.info")
             .expect("Failed to open lcov file");
         let mut buf = Vec::new();
         f.read_to_end(&mut buf).unwrap();
         let results = parse_lcov(buf, false, true, false).unwrap();
-        let result_map: Arc<SyncCovResultMap> = Arc::new(Mutex::new(
-            FxHashMap::with_capacity_and_hasher(3, Default::default()),
-        ));
-        add_results(results, &result_map, None);
-        let result_map = Arc::try_unwrap(result_map).unwrap().into_inner().unwrap();
+        let mut result_map = CovResultMap::default();
+        add_results(results, &mut result_map);
 
         assert!(result_map.len() == 3);
     }

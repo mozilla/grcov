@@ -62,3 +62,121 @@ fn relative_paths_work_from_the_repository_root() {
     let args = ["--ignore-not-existing", "-t", "files"];
     assert_eq!(report(dir, "coverage.info", &args).trim(), "src/lib.rs");
 }
+
+#[test]
+fn parent_components_are_resolved_against_the_source_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("bar")).unwrap();
+    fs::write(dir.join("x.cpp"), "").unwrap();
+    fs::write(dir.join("bar/in.cpp"), "").unwrap();
+    let input = record("../x.cpp", 1) + &record("../bar/in.cpp", 2);
+    fs::write(dir.join("coverage.info"), input).unwrap();
+
+    let args = ["-s", "bar", "--ignore-not-existing", "-t", "files"];
+    let files = report(dir, "coverage.info", &args);
+    let external = grcov::canonicalize_path(dir.join("x.cpp")).unwrap();
+    let external = external.to_str().unwrap().replace('\\', "/");
+    assert_eq!(files.lines().count(), 2);
+    assert!(files.lines().any(|name| name == external));
+    assert!(files.lines().any(|name| name == "in.cpp"));
+}
+
+#[test]
+fn merge_aliases_before_filtering_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let input = record("build/src/lib.rs", 2) + &record("src/./lib.rs", 3);
+    fs::write(dir.join("coverage.info"), input).unwrap();
+    let lcov = report(dir, "coverage.info", &["-p", "build", "-t", "lcov"]);
+    assert_eq!(lcov.matches("SF:").count(), 1);
+    assert!(lcov.lines().any(|line| line == "DA:1,5"));
+}
+
+#[test]
+fn source_lookup_does_not_change_the_report_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(dir.join("coverage.info"), record("src/lib.rs", 1)).unwrap();
+    let args = ["-s", "src", "-t", "files"];
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "src/lib.rs");
+    fs::write(dir.join("src/lib.rs"), "fn main() {}\n").unwrap();
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "src/lib.rs");
+    let mut args = args.to_vec();
+    args.push("--ignore-not-existing");
+    assert!(report(dir, "coverage.info", &args).is_empty());
+    args.extend(["-p", "src"]);
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "lib.rs");
+}
+
+#[test]
+fn absolute_paths_under_the_current_directory_are_relative_by_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let root = grcov::canonicalize_path(dir).unwrap();
+    let path = root.join("src/lib.rs");
+    fs::write(dir.join("coverage.info"), record(path.to_str().unwrap(), 1)).unwrap();
+    assert_eq!(
+        report(dir, "coverage.info", &["-t", "files"]).trim(),
+        "src/lib.rs"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preserve_symlink_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("target.rs"), "").unwrap();
+    std::os::unix::fs::symlink("target.rs", dir.join("link.rs")).unwrap();
+    fs::write(dir.join("coverage.info"), record("link.rs", 1)).unwrap();
+    assert_eq!(
+        report(
+            dir,
+            "coverage.info",
+            &["-s", ".", "--ignore-not-existing", "-t", "files"]
+        )
+        .trim(),
+        "link.rs"
+    );
+}
+
+#[test]
+fn windows_mapping_and_prefix_work_on_any_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("coverage.info"), record(r"c:\obj\foo.h", 3)).unwrap();
+    fs::write(
+        dir.join("map.json"),
+        r#"{"C:/obj/foo.h":"D:\\build\\src\\foo.h"}"#,
+    )
+    .unwrap();
+    let files = report(
+        dir,
+        "coverage.info",
+        &[
+            "--path-mapping",
+            "map.json",
+            "-p",
+            r"d:\build",
+            "-t",
+            "files",
+        ],
+    );
+    assert_eq!(files.trim(), "src/foo.h");
+}
+
+#[test]
+fn explicit_mapping_overrides_discovered_mapping() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("coverage.info"), record("alias.h", 1)).unwrap();
+    fs::write(dir.join("linked-files-map.json"), r#"{"alias.h":"auto.h"}"#).unwrap();
+    fs::write(dir.join("custom.json"), r#"{"alias.h":"explicit.h"}"#).unwrap();
+    let args = ["linked-files-map.json", "-t", "files"];
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "auto.h");
+    let mut args = args.to_vec();
+    args.extend(["--path-mapping", "custom.json"]);
+    assert_eq!(report(dir, "coverage.info", &args).trim(), "explicit.h");
+}
