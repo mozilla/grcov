@@ -143,6 +143,33 @@ fn preserve_symlink_names() {
 }
 
 #[test]
+fn only_unresolved_jvm_paths_need_a_source_lookup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    for folder in ["one/pkg", "two/pkg"] {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+        fs::write(dir.join(folder).join("A.java"), "").unwrap();
+    }
+    fs::write(dir.join("one/pkg/B.kt"), "").unwrap();
+    let input = record("one/pkg/A.java", 1)
+        + &record("pkg/A.java", 2)
+        + &record("pkg/B.kt", 3)
+        + &record("one/pkg/B.kt", 4)
+        + &record("missing.cpp", 1);
+    fs::write(dir.join("coverage.info"), input).unwrap();
+    let lcov = report(
+        dir,
+        "coverage.info",
+        &["-s", ".", "--ignore-not-existing", "-t", "lcov"],
+    );
+    assert_eq!(lcov.matches("SF:").count(), 2);
+    assert!(lcov.contains("SF:one/pkg/A.java"));
+    assert!(lcov.contains("SF:one/pkg/B.kt"));
+    assert!(lcov.lines().any(|line| line == "DA:1,7"));
+    assert!(lcov.lines().any(|line| line == "DA:1,1"));
+}
+
+#[test]
 fn windows_mapping_and_prefix_work_on_any_host() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
