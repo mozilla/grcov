@@ -955,17 +955,12 @@ pub fn parse_gocov<T: Read>(
 ) -> Result<Vec<(String, CovResult)>, ParserError> {
     let re = Regex::new(r"([^:]+):(\d+)\.\d+,(\d+)\.\d+ (\d+) (\d+)").unwrap();
     let mut results = FxHashMap::<String, BTreeMap<u32, u64>>::default();
-    let mut lines = BTreeMap::new();
-    let mut current_file = "".to_string();
 
     loop {
         let mut line = String::new();
 
         match reader.read_line(&mut line) {
             Ok(0) => {
-                if !current_file.is_empty() {
-                    results.insert(current_file.to_string(), lines.clone());
-                }
                 return Ok(results
                     .into_iter()
                     .map(|(file, lines)| {
@@ -990,13 +985,6 @@ pub fn parse_gocov<T: Read>(
                         .get(1)
                         .map(|c| c.as_str())
                         .ok_or(ParserError::InvalidData(line.clone()))?;
-                    if file != current_file {
-                        if !current_file.is_empty() {
-                            results.insert(current_file.to_string(), lines.clone());
-                            lines.clear();
-                        }
-                        current_file = file.to_owned();
-                    }
                     let start = caps
                         .get(2)
                         .and_then(|s| s.as_str().parse::<u32>().ok())
@@ -1020,6 +1008,9 @@ pub fn parse_gocov<T: Read>(
                         0
                     };
 
+                    // `go test -coverpkg` writes the blocks of a file once per tested
+                    // package, so a file can come back later in the profile.
+                    let lines = results.entry(file.to_owned()).or_default();
                     for i in start..=end {
                         match lines.entry(i) {
                             btree_map::Entry::Occupied(mut e) => {
@@ -3156,6 +3147,41 @@ TN:http_3a_2f_2fweb_2dplatform_2etest_3a8000_2freferrer_2dpolicy_2fgen_2fsrcdoc_
         let f = File::open("./test/go/go.out").expect("Failed to open go coverage file");
         let mut file = BufReader::new(&f);
         let results = parse_gocov(&mut file).unwrap();
+        assert_eq!(results, expected);
+    }
+
+    #[test]
+    fn test_parser_gocov_file_listed_twice() {
+        // Output of `go test -coverpkg=./... -coverprofile=go.out ./...` for two packages.
+        let profile = "mode: set
+example.com/demo/a/a.go:4.2,5.1 1 1
+example.com/demo/a/a.go:8.2,8.12 1 0
+example.com/demo/a/a.go:9.3,10.1 1 0
+example.com/demo/a/a.go:11.2,11.14 1 0
+example.com/demo/b/b.go:6.2,7.1 1 0
+example.com/demo/a/a.go:4.2,5.1 1 0
+example.com/demo/a/a.go:8.2,8.12 1 1
+example.com/demo/a/a.go:9.3,10.1 1 0
+example.com/demo/a/a.go:11.2,11.14 1 1
+example.com/demo/b/b.go:6.2,7.1 1 1
+";
+
+        let results: BTreeMap<_, _> = parse_gocov(&mut BufReader::new(profile.as_bytes()))
+            .unwrap()
+            .into_iter()
+            .map(|(file, result)| (file, result.lines))
+            .collect();
+
+        let expected = BTreeMap::from([
+            (
+                String::from("example.com/demo/a/a.go"),
+                BTreeMap::from([(4, 1), (5, 1), (8, 1), (9, 0), (10, 0), (11, 1)]),
+            ),
+            (
+                String::from("example.com/demo/b/b.go"),
+                BTreeMap::from([(6, 1), (7, 1)]),
+            ),
+        ]);
         assert_eq!(results, expected);
     }
 }
