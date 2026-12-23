@@ -6,7 +6,7 @@
 
 grcov collects and aggregates code coverage information for multiple source files.
 grcov processes .profraw and .gcda files which can be generated from llvm/clang or gcc.
-grcov also processes lcov files (for JS coverage), out files (for Go coverage), and JaCoCo files (for Java and Kotlin coverage).
+grcov also processes lcov files (for JS coverage), out files (for Go coverage), and JaCoCo, Cobertura, and Clover/OpenClover XML coverage reports.
 Linux, macOS and Windows are supported.
 
 This is a project initiated by Mozilla to gather code coverage results on Firefox.
@@ -25,6 +25,7 @@ This is a project initiated by Mozilla to gather code coverage results on Firefo
     - [grcov with Travis](#grcov-with-travis)
     - [grcov with Gitlab](#grcov-with-gitlab)
   - [Alternative reports](#alternative-reports)
+  - [XML coverage inputs](#xml-coverage-inputs)
   - [Hosting HTML reports and using coverage badges](#hosting-html-reports-and-using-coverage-badges)
     - [Example](#example)
   - [Enabling symlinks on Windows](#enabling-symlinks-on-windows)
@@ -363,6 +364,34 @@ grcov provides the following output types:
 | html             | Output a HTML coverage report, including coverage badges for your README. |
 | cobertura        | Cobertura XML. Used for coverage analysis in some IDEs and Gitlab CI.     |
 | cobertura-pretty | Pretty-printed Cobertura XML.                                             |
+
+### XML coverage inputs
+
+JaCoCo, Cobertura, and Clover/OpenClover XML reports are detected automatically,
+including when supplied in directories or ZIP archives. For example:
+
+```sh
+grcov coverage.xml --source-dir . --branch --log-level WARN \
+  -t cobertura -o merged.xml
+```
+
+The reports must contain line-level coverage. Cobertura filenames are resolved
+against their `<sources>` roots; with multiple roots, `--source-dir` must provide
+the source files so each filename can be resolved unambiguously. Clover supports
+both PHPUnit's `file name` paths and OpenClover's `file path` paths. Only Clover's
+application `<project>` is imported; its separate `<testproject>` is excluded.
+
+With `--branch`, Clover's per-line true/false counts are preserved. Aggregate
+class/project branch metrics alone cannot be imported; grcov warns when a file
+has branch totals without condition records, as in PHPUnit's Clover reports.
+Cobertura must provide `condition-coverage` counts such as `50% (1/2)`.
+For individual conditions, grcov accepts percentages and its own `0` and `1`
+values. When each branch has a separate result, condition numbers must start at
+zero and have no gaps. The order in the XML does not matter.
+With only per-line totals, grcov warns that overlapping reports cannot be
+merged accurately. Merge native coverage data before exporting Cobertura
+when accurate coverage across overlapping test runs is required. Use
+`--log-level WARN`, as above, to display import warnings.
 
 ### Hosting HTML reports and using coverage badges
 
