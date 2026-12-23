@@ -955,17 +955,12 @@ pub fn parse_gocov<T: Read>(
 ) -> Result<Vec<(String, CovResult)>, ParserError> {
     let re = Regex::new(r"([^:]+):(\d+)\.\d+,(\d+)\.\d+ (\d+) (\d+)").unwrap();
     let mut results = FxHashMap::<String, BTreeMap<u32, u64>>::default();
-    let mut lines = BTreeMap::new();
-    let mut current_file = "".to_string();
 
     loop {
         let mut line = String::new();
 
         match reader.read_line(&mut line) {
             Ok(0) => {
-                if !current_file.is_empty() {
-                    results.insert(current_file.to_string(), lines.clone());
-                }
                 return Ok(results
                     .into_iter()
                     .map(|(file, lines)| {
@@ -990,13 +985,6 @@ pub fn parse_gocov<T: Read>(
                         .get(1)
                         .map(|c| c.as_str())
                         .ok_or(ParserError::InvalidData(line.clone()))?;
-                    if file != current_file {
-                        if !current_file.is_empty() {
-                            results.insert(current_file.to_string(), lines.clone());
-                            lines.clear();
-                        }
-                        current_file = file.to_owned();
-                    }
                     let start = caps
                         .get(2)
                         .and_then(|s| s.as_str().parse::<u32>().ok())
@@ -1020,6 +1008,8 @@ pub fn parse_gocov<T: Read>(
                         0
                     };
 
+                    // With `-coverpkg`, a file is listed again for every tested package
+                    let lines = results.entry(file.to_owned()).or_default();
                     for i in start..=end {
                         match lines.entry(i) {
                             btree_map::Entry::Occupied(mut e) => {
@@ -3157,5 +3147,34 @@ TN:http_3a_2f_2fweb_2dplatform_2etest_3a8000_2freferrer_2dpolicy_2fgen_2fsrcdoc_
         let mut file = BufReader::new(&f);
         let results = parse_gocov(&mut file).unwrap();
         assert_eq!(results, expected);
+    }
+
+    #[test]
+    fn test_parser_gocov_repeated_files() {
+        // `go test -coverpkg=./... ./...` writes every file once per tested package
+        let buf = b"mode: set\n\
+            example.com/shop/calc/calc.go:4.2,4.11 1 1\n\
+            example.com/shop/calc/calc.go:5.3,6.1 1 1\n\
+            example.com/shop/calc/calc.go:7.2,7.14 1 0\n\
+            example.com/shop/web/web.go:3.22,3.35 1 0\n\
+            example.com/shop/calc/calc.go:4.2,4.11 1 0\n\
+            example.com/shop/calc/calc.go:5.3,6.1 1 0\n\
+            example.com/shop/calc/calc.go:7.2,7.14 1 0\n\
+            example.com/shop/web/web.go:3.22,3.35 1 1\n";
+        let results: FxHashMap<_, _> = parse_gocov(&mut BufReader::new(&buf[..]))
+            .unwrap()
+            .into_iter()
+            .map(|(file, result)| (file, result.lines))
+            .collect();
+
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            results["example.com/shop/calc/calc.go"],
+            BTreeMap::from([(4, 1), (5, 1), (6, 1), (7, 0)])
+        );
+        assert_eq!(
+            results["example.com/shop/web/web.go"],
+            BTreeMap::from([(3, 1)])
+        );
     }
 }
