@@ -39,20 +39,17 @@ impl BranchLine {
     pub(super) fn condition(&mut self, event: &BytesStart<'_>) -> Result<(), ParserError> {
         let number = get_xml_attribute(event, "number")?.parse()?;
         let value = get_xml_attribute(event, "coverage")?;
-        let percent: f64 = value
-            .strip_suffix('%')
-            .ok_or_else(|| {
-                ParserError::InvalidRecord(format!("Invalid condition coverage: {value}"))
-            })?
-            .parse()
-            .map_err(|_| {
-                ParserError::InvalidRecord(format!("Invalid condition coverage: {value}"))
-            })?;
-        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
-            return Err(ParserError::InvalidRecord(format!(
-                "Invalid condition coverage: {value}"
-            )));
-        }
+        let percent: f64 = match value.as_str() {
+            "0" => 0.0,
+            "1" => 100.0,
+            _ => value
+                .strip_suffix('%')
+                .and_then(|percent| percent.parse().ok())
+                .filter(|percent| (0.0..=100.0).contains(percent))
+                .ok_or_else(|| {
+                    ParserError::InvalidRecord(format!("Invalid condition coverage: {value}"))
+                })?,
+        };
         let covered = match percent {
             0.0 => Some(false),
             100.0 => Some(true),
@@ -68,7 +65,19 @@ impl BranchLine {
 
     pub(super) fn coverage(self) -> Result<(Vec<bool>, bool), ParserError> {
         if self.conditions.len() == self.total && self.conditions.values().all(Option::is_some) {
-            let branches: Vec<_> = self.conditions.into_values().map(Option::unwrap).collect();
+            // merge_results matches branches by index. Never renumber a gap or
+            // fill it with an invented uncovered branch.
+            let mut branches = Vec::with_capacity(self.total);
+            for (number, covered) in self.conditions {
+                if number as usize != branches.len() {
+                    return Err(ParserError::InvalidRecord(format!(
+                        "Cobertura line {}: expected condition {}, found {number}",
+                        self.number,
+                        branches.len()
+                    )));
+                }
+                branches.push(covered.unwrap());
+            }
             if branches.iter().filter(|&&covered| covered).count() != self.covered {
                 return Err(ParserError::InvalidRecord(
                     "Condition coverage disagrees with line branch counts".into(),

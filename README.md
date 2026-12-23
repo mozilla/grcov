@@ -385,10 +385,11 @@ With `--branch`, Clover's per-line true/false counts are preserved. Aggregate
 class/project branch metrics alone cannot be imported; grcov warns when a file
 has branch totals without condition records, as in PHPUnit's Clover reports.
 Cobertura must provide `condition-coverage` counts such as `50% (1/2)`.
-Complete individual branch records
-are preserved when available. Otherwise, only the per-line totals are known:
-coverage cannot be merged accurately across overlapping reports, and grcov warns
-about this limitation. Merge native coverage data before exporting Cobertura
+For individual conditions, grcov accepts percentages and its own `0` and `1`
+values. When each branch has a separate result, condition numbers must start at
+zero and have no gaps. The order in the XML does not matter.
+With only per-line totals, grcov warns that overlapping reports cannot be
+merged accurately. Merge native coverage data before exporting Cobertura
 when accurate coverage across overlapping test runs is required. Use
 `--log-level WARN`, as above, to display import warnings.
 

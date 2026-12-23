@@ -188,10 +188,13 @@ mod tests {
         );
         let mut results = parse_cobertura_xml_report(xml.as_bytes(), None, true).unwrap();
         assert_eq!(results[0].1.branches[&2], vec![false, true]);
-        let complementary = xml
-            .replace("coverage=\"100%\"", "coverage=\"50%\"")
-            .replace("coverage=\"0%\"", "coverage=\"100%\"")
-            .replace("coverage=\"50%\"", "coverage=\"0%\"");
+        // grcov writes individual conditions as 0 or 1.
+        let complementary = report(
+            r#"<line number="2" hits="1" branch="true" condition-coverage="50% (1/2)"><conditions>
+          <condition number="0" type="jump" coverage="1"/>
+          <condition number="1" type="jump" coverage="0"/>
+        </conditions></line>"#,
+        );
         let other = parse_cobertura_xml_report(complementary.as_bytes(), None, true)
             .unwrap()
             .remove(0)
@@ -230,6 +233,8 @@ mod tests {
             r#"<line number="1" hits="1" branch="true" condition-coverage="50%"/>"#,
             r#"<line number="1" hits="1" branch="true" condition-coverage="100% (1/1)"><conditions><condition number="0" coverage="0%"/></conditions></line>"#,
             r#"<line number="1" hits="1" branch="true" condition-coverage="100% (2/2)"><conditions><condition number="0" coverage="100%"/><condition number="0" coverage="100%"/></conditions></line>"#,
+            r#"<line number="1" hits="1" branch="true" condition-coverage="50% (1/2)"><conditions><condition number="0" coverage="100%"/><condition number="2" coverage="0%"/></conditions></line>"#,
+            r#"<line number="1" hits="1" branch="true" condition-coverage="100% (1/1)"><conditions><condition number="0" coverage="2"/></conditions></line>"#,
         ] {
             assert!(
                 parse_cobertura_xml_report(report(line).as_bytes(), None, true).is_err(),
