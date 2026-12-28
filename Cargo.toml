@@ -54,7 +54,7 @@ semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 simplelog = "0.12"
-smallvec = "1.15"
+smallvec = "2.0"
 symbolic-common = "13.6"
 symbolic-demangle = { version = "13.6", default-features = false }
 tabled = "0.22"
