@@ -246,6 +246,22 @@ You can see the report in `target/debug/coverage/index.html`.
 
 (or alternatively with `-t lcov` grcov will output a lcov compatible coverage report that you could then feed into lcov's `genhtml` command).
 
+#### Finding uncovered functions
+
+The HTML report counts a source line as covered if its execution count is positive.
+Function coverage counts how many of the functions in the coverage data were executed.
+If two functions map to the same source lines, running one can cover those lines
+while the other function still counts as unexecuted.
+
+To see which functions were missed, use the same inputs and filters as for the
+HTML report, changing the output to `-t lcov -o lcov.info`. In grcov's LCOV
+output, `SF:` identifies the source file and `FNDA:0,` marks an unexecuted
+function. This command lists each missed function beside its file:
+
+```sh
+awk '/^SF:/ { file = substr($0, 4) } /^FNDA:0,/ { print file ": " substr($0, 8) }' lcov.info
+```
+
 #### LCOV output
 
 By passing `-t lcov` you could generate an lcov.info file and pass it to genhtml:
