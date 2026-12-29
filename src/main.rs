@@ -482,13 +482,20 @@ fn main() {
         parsers.push(t);
     }
 
+    // Only the consumers must hold a receiver: if they all panic, the channel gets
+    // disconnected and sending fails instead of blocking forever once it's full.
+    drop(receiver);
+
     if producer.join().is_err() {
         process::exit(1);
     }
 
     // Poison the receiver, now that the producer is finished.
     for _ in 0..num_threads {
-        sender.send(None).unwrap();
+        if sender.send(None).is_err() {
+            // No consumer is left, the panics are reported when joining them.
+            break;
+        }
     }
 
     for parser in parsers {
