@@ -762,3 +762,61 @@ fn test_no_functions() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn test_panicking_consumers_do_not_hang() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    // A gcov which creates truncated files: the consumers panic when parsing them.
+    let gcov = dir.path().join("gcov.sh");
+    fs::write(
+        &gcov,
+        "#!/bin/sh\n\
+         if [ \"$1\" = --version ]; then echo 'gcov (GCC) 13.3.0'; exit 0; fi\n\
+         : > \"$(basename \"$1\").gcov.json.gz\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gcov, fs::Permissions::from_mode(0o755)).unwrap();
+    // With one thread the queue holds two jobs: 3 inputs fill it right when the producer
+    // finishes, 20 inputs while it's still running.
+    for num_inputs in [3, 20] {
+        let input = dir.path().join(num_inputs.to_string());
+        fs::create_dir(&input).unwrap();
+        for i in 0..num_inputs {
+            fs::write(input.join(format!("{i}.gcno")), "").unwrap();
+            fs::write(input.join(format!("{i}.gcda")), "").unwrap();
+        }
+
+        let log = dir.path().join(format!("{num_inputs}.log"));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_grcov"))
+            .arg(&input)
+            .args(["-t", "lcov", "--threads", "1"])
+            .env("GCOV", &gcov)
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("grcov hangs when its consumers panic");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let log = fs::read_to_string(&log).unwrap();
+        assert!(
+            log.contains("A panic occurred at src"),
+            "no consumer panicked: {}",
+            log
+        );
+        assert_eq!(status.code(), Some(1));
+    }
+}
