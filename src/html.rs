@@ -200,7 +200,7 @@ fn add_html_ext(path: &Path) -> PathBuf {
         ext.push_str(".html");
         path.with_extension(ext)
     } else {
-        path.with_extension(".html")
+        path.with_extension("html")
     }
 }
 
@@ -653,7 +653,8 @@ pub fn gen_bundled_resources(conf: &Config, output: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::get_percentage_of_covered_lines;
+    use super::{add_html_ext, get_percentage_of_covered_lines};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn test_get_percentage_of_covered_lines() {
@@ -662,5 +663,18 @@ mod tests {
         assert_eq!(get_percentage_of_covered_lines(200, 500), 40.0);
         assert_eq!(get_percentage_of_covered_lines(0, 0), 100.0);
         assert_eq!(get_percentage_of_covered_lines(5, 0), 100.0);
+    }
+
+    #[test]
+    fn test_add_html_ext() {
+        assert_eq!(
+            add_html_ext(Path::new("src/main.cpp")),
+            PathBuf::from("src/main.cpp.html")
+        );
+        // the directory index links to "<file name>.html"
+        assert_eq!(
+            add_html_ext(Path::new("include/vector")),
+            PathBuf::from("include/vector.html")
+        );
     }
 }
